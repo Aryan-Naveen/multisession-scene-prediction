@@ -62,6 +62,12 @@ def homer_day_paths(household: str = "HouseholdA", split: str = "train", root: s
     return sorted(Path(root, household, f"routines_{split}").glob("*.json"))
 
 
+def homer_room_ids(path: str | Path) -> tuple[str, ...]:
+    """Sorted names of the HOMER+ rooms in one day file, e.g. ("bathroom", "bedroom", ...)."""
+    graphs = json.loads(Path(path).read_text())["graphs"]
+    return tuple(sorted(n["class_name"] for n in graphs[0]["nodes"] if n["category"] == ROOM))
+
+
 def _rooms(graph: dict) -> dict[str, str]:
     """Node id -> name of the HOMER+ room the node is INSIDE."""
     names = {n["id"]: n["class_name"] for n in graph["nodes"] if n["category"] == ROOM}
