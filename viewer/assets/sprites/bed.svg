@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+  <!-- Schematic top-down bed; headboard along the top edge. -->
+  <rect x="1" y="1" width="98" height="98" rx="4" fill="#ebe7e0" stroke="#a59d91" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+  <rect x="1" y="1" width="98" height="8" fill="#d8d1c6" stroke="#a59d91" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+  <rect x="10" y="13" width="36" height="16" rx="5" fill="#f6f3ee" stroke="#a59d91" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+  <rect x="54" y="13" width="36" height="16" rx="5" fill="#f6f3ee" stroke="#a59d91" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+  <path d="M1 40 H99 V95 Q99 99 95 99 H5 Q1 99 1 95 Z" fill="#ddd6cb" stroke="#a59d91" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+  <line x1="1" y1="48" x2="99" y2="48" stroke="#a59d91" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+</svg>

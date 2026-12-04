@@ -5,5 +5,6 @@
   "units": "cells",
   "show_grid": true,
   "grid_step": 1,
-  "reverse_vertical_axis": true
+  "reverse_vertical_axis": true,
+  "miss_threshold": 1
 }

@@ -4,5 +4,7 @@
   "axis_labels": ["X", "Z"],
   "units": "m",
   "show_grid": false,
-  "reverse_vertical_axis": false
+  "reverse_vertical_axis": false,
+  "miss_threshold": 1.0,
+  "scene_geometry": "../assets/homer_env0_scene.json"
 }

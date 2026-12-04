@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+  <!-- Schematic top-down couch; back along the top edge. -->
+  <rect x="1" y="1" width="98" height="98" rx="8" fill="#e9e4dc" stroke="#a59d91" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+  <rect x="1" y="1" width="98" height="24" rx="8" fill="#ddd6cb" stroke="#a59d91" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+  <rect x="1" y="1" width="14" height="98" rx="6" fill="#ddd6cb" stroke="#a59d91" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+  <rect x="85" y="1" width="14" height="98" rx="6" fill="#ddd6cb" stroke="#a59d91" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+  <line x1="50" y1="27" x2="50" y2="96" stroke="#a59d91" stroke-width="1.2" vector-effect="non-scaling-stroke"/>
+</svg>

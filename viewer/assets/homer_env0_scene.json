@@ -1,0 +1,192 @@
+{
+  "_source": "Generated from homer-virtualhome outputs/probe/env0/graph.json (VirtualHome apartment 0) and mappings/homer_env0.json. Rooms and furniture are axis-aligned bounding boxes, so outlines and footprints are schematic.",
+  "frame": "VirtualHome world: meters, y up",
+  "rooms": [
+    {
+      "id": "bathroom",
+      "label": "Bathroom",
+      "center": [
+        -5.135,
+        1.247,
+        0.723
+      ],
+      "size": [
+        8.0,
+        3.0,
+        5.5
+      ]
+    },
+    {
+      "id": "dining_room",
+      "label": "Dining room (kitchen)",
+      "center": [
+        -1.361,
+        1.25,
+        -5.5
+      ],
+      "size": [
+        5.5,
+        3.0,
+        8.0
+      ]
+    },
+    {
+      "id": "bedroom",
+      "label": "Bedroom",
+      "center": [
+        -7.61,
+        1.25,
+        -5.5
+      ],
+      "size": [
+        8.0,
+        3.0,
+        8.0
+      ]
+    },
+    {
+      "id": "home_office",
+      "label": "Home office (living room)",
+      "center": [
+        4.889,
+        1.25,
+        -7.978
+      ],
+      "size": [
+        8.0,
+        3.0,
+        8.0
+      ]
+    }
+  ],
+  "furniture": [
+    {
+      "kind": "counter",
+      "label": "bathroomcounter",
+      "center": [
+        -8.506,
+        0.767,
+        0.723
+      ],
+      "size": [
+        0.652,
+        0.39,
+        2.862
+      ]
+    },
+    {
+      "kind": "table",
+      "label": "desk",
+      "center": [
+        -4.468,
+        0.475,
+        -7.5
+      ],
+      "size": [
+        1.068,
+        0.95,
+        2.028
+      ]
+    },
+    {
+      "kind": "bed",
+      "label": "bed",
+      "center": [
+        -10.068,
+        0.347,
+        -5.5
+      ],
+      "size": [
+        2.401,
+        0.648,
+        1.992
+      ],
+      "back": "-x"
+    },
+    {
+      "kind": "table",
+      "label": "coffeetable",
+      "center": [
+        -7.338,
+        0.122,
+        -5.52
+      ],
+      "size": [
+        1.28,
+        0.244,
+        1.28
+      ]
+    },
+    {
+      "kind": "table",
+      "label": "kitchentable",
+      "center": [
+        -1.119,
+        0.474,
+        -5.5
+      ],
+      "size": [
+        2.0,
+        0.95,
+        1.092
+      ]
+    },
+    {
+      "kind": "counter",
+      "label": "kitchencounter",
+      "center": [
+        -1.437,
+        0.52,
+        -2.187
+      ],
+      "size": [
+        3.014,
+        1.05,
+        0.77
+      ]
+    },
+    {
+      "kind": "couch",
+      "label": "sofa",
+      "center": [
+        6.58,
+        0.472,
+        -5.977
+      ],
+      "size": [
+        3.889,
+        0.886,
+        3.288
+      ],
+      "back": "+z"
+    },
+    {
+      "kind": "table",
+      "label": "coffeetable",
+      "center": [
+        5.954,
+        0.151,
+        -6.898
+      ],
+      "size": [
+        1.28,
+        0.244,
+        1.28
+      ]
+    },
+    {
+      "kind": "table",
+      "label": "desk",
+      "center": [
+        1.809,
+        0.475,
+        -10.127
+      ],
+      "size": [
+        1.068,
+        0.95,
+        2.028
+      ]
+    }
+  ]
+}
