@@ -8,6 +8,7 @@ import math
 import sys
 from pathlib import Path
 
+from scene_bench.benchmark import DATASETS, MODELS, run_benchmark
 from scene_bench.datasets.homer import homer_room_ids, load_homer_day
 from scene_bench.protocol.sampler import generate_sessions, generate_visit_plan
 
@@ -118,6 +119,43 @@ def sample_sessions(args: argparse.Namespace) -> int:
     return 0
 
 
+def benchmark(args: argparse.Namespace) -> int:
+    """Run one model over a household's days and print per-visit prior/posterior metrics."""
+    result = run_benchmark(
+        dataset=args.dataset,
+        household=args.household,
+        split=args.split,
+        model=args.model,
+        seed=args.seed,
+        max_days=args.max_days,
+        move_threshold_m=args.move_threshold,
+        output_dir=args.output,
+    )
+
+    def num(value: float | None) -> str:
+        return "-" if value is None else f"{value:.2f}"
+
+    columns = ("DAY", "VISIT", "TIME", "PHASE", "COVERAGE", "MOVE F1", "MOVER ERR", "MOVER HIT@3", "MOVERS")
+    print(f"{args.model} on Household{args.household} {args.split}, seed {args.seed}: "
+          f"{len(result.days)} day(s), {len(result.visit_records)} visit(s) including initialization")
+    rows = []
+    for summary in result.summaries:
+        time = format_time(result.visit_records[summary.visit_index].before.time_of_day_minutes)
+        for phase in ("prior", "posterior"):
+            metrics = getattr(summary, phase)
+            cells = (summary.day_id, summary.visit_index, time, phase, num(metrics.all_objects.coverage),
+                     num(metrics.movement.f1), num(metrics.movers.median_xyz_error),
+                     num(metrics.movers.hit_at_k.get(3)), metrics.movers.num_scored)
+            rows.append(tuple(str(c) for c in cells))
+    # Size each column to its widest entry; DAY is left-aligned, numbers right-aligned.
+    widths = [max(len(c), *(len(row[i]) for row in rows)) for i, c in enumerate(columns)]
+    for row in (columns, *rows):
+        print("  ".join(cell.ljust(w) if i == 0 else cell.rjust(w) for i, (cell, w) in enumerate(zip(row, widths))))
+    if args.output:
+        print(f"wrote {args.output}/visit_records.json, evaluation_rows.json, summaries.json")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="scene-bench")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -135,6 +173,18 @@ def build_parser() -> argparse.ArgumentParser:
                    help="chance that a visit inspects every room (default: 0.2)")
     p.add_argument("--json", metavar="PATH", help="also write the trajectory with observed objects to PATH")
     p.set_defaults(func=sample_sessions)
+
+    p = commands.add_parser("benchmark", help="replay a household's days through a model and score it")
+    p.add_argument("--dataset", choices=DATASETS, default="homer-plus")
+    p.add_argument("--household", default="A", help="household letter (default: A)")
+    p.add_argument("--split", choices=("train", "test"), default="test")
+    p.add_argument("--model", choices=sorted(MODELS), default="last-seen")
+    p.add_argument("--seed", type=int, default=0, help="seed for the visit plans (default: 0)")
+    p.add_argument("--max-days", type=int, help="use only the first N days")
+    p.add_argument("--move-threshold", type=float, default=0.1,
+                   help="displacement in meters that counts as a move (default: 0.1)")
+    p.add_argument("--output", metavar="DIR", help="write visit records, evaluation rows and summaries to DIR")
+    p.set_defaults(func=benchmark)
     return parser
 
 
