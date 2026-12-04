@@ -58,32 +58,93 @@ uv run --extra viz streamlit run viewer/app.py -- \
 Both `--run-dir` and `--view-config` are required. There is no default run,
 projection or house.
 
+A **visit slider** above two tabs, **Scene** and **Metrics**, drives both of
+them. Visit 0 is the initialization visit. It is labelled `init` and has no
+scored predictions. **Jump to first scored visit** skips ahead to the first
+scored visit.
+
+### Scene tab
+
 Above the maps:
-- **Visit slider** and **Prior / Posterior** toggle. Visit 0 is the
-  initialization visit. It is labelled `init` and has no scored predictions.
-  **Jump to first scored visit** skips ahead to the first scored visit.
+- **Prior / Posterior** toggle.
 - **Hidden misses ≥ *threshold*** (shown when the config sets
   `miss_threshold`). The chip counts the objects hidden this visit whose saved
-  top-1 error (`pred_xyz_error`) is at least the threshold. Click it to
-  highlight them and draw their prediction → truth links. Every other object
-  stays visible, muted. At visit 33 of `runs/a-test-42` it shows 12 in both
-  phases.
+  top-1 error (`pred_xyz_error`) is at least the threshold, in the config's
+  units. Click it to highlight them and open the miss list beside the maps.
+  Every other object stays visible, muted. At visit 33 of `runs/a-test-42`
+  it shows 12 in both phases.
 
-On the maps:
+Beside the maps, while the chip is on:
+- **Hidden misses list.** It shows each miss with its top-1 error and how long
+  ago it was last seen, from the visit's `before.last_seen`. Misses are sorted
+  by error, largest first.
+- **Selecting a row.** Click a row to select that object. Its predicted and
+  actual positions get a ring and a named callout, and its ranked candidates
+  are numbered on the Predicted map. Click the row again to clear it. The
+  list stays in sync with **Inspect object** below the maps.
+
+Each map has one job:
+- **Predicted** shows every object's top-1 prediction. Each highlighted object
+  gets a line from its prediction to its true position, which is drawn as a
+  hollow endpoint.
+- **Actual** shows true placements. Filled markers are observed objects,
+  hollow markers are hidden ones, and half-tone markers are mixed groups. The
+  same objects are highlighted here, but error lines appear only on the
+  Predicted map.
+
+Both maps share fixed bounds, equal scale and the same house layout:
 - Color shows state, not identity. Objects are slate by default. Highlighted
   objects are orange, and everything else turns light grey while something is
   highlighted. Hover over an object for its name, confidence and error.
-- On the Actual map, filled markers are observed objects and hollow markers
-  are hidden ones. A half-tone marker is a group that mixes both.
-- Objects at the same projected position merge into one badge with a count,
-  placed at their exact shared coordinates. Hover lists every object in it.
-- Rooms inspected this visit are shaded blue on both maps.
+- Objects at the same projected position merge into one badge, placed at their
+  exact shared coordinates. The badge shows the count, or `k/n` when only `k`
+  of its `n` objects are highlighted, so a stack with one miss doesn't look
+  like seven. Hover lists every object in it.
+- Rooms inspected this visit are shaded blue. Each room label sits in the
+  inside corner with the fewest markers across the run, so labels stay put
+  while you scrub.
 
 Below the maps:
 - **Hidden only** and **Min top-1 error** filter both maps.
-- **Links for all shown** adds faint links for every object.
-- **Inspect object** highlights one object, numbers its ranked candidates,
-  marks its true position and lists its candidates in a table.
+- **Links for all shown** adds faint prediction → truth links for every object
+  on the Predicted map.
+- **Inspect object** picks any shown object, the same way as clicking a list
+  row, and lists its ranked candidates in a table.
+
+### Metrics tab
+
+Three stacked charts of the per-visit summaries in `<run-dir>/summaries.json`,
+all on the global visit index. They plot the values exactly as saved, without
+recomputing or smoothing them:
+
+1. **Movement detection**: precision, recall and F1 of predicted moves.
+2. **Location error**: median top-1 XYZ error, in the config's units. You can
+   switch between All objects and Movers.
+3. **Hit@K**: the share of objects with a candidate within the hit radius
+   among the top K. You can switch between All objects and Movers. The K
+   choices are read from the saved `hit_at_k` keys.
+
+How the charts work:
+- **Line style:** Prior is dashed with hollow markers and Posterior is solid
+  with filled markers, in every chart.
+- **Markers:** grey vertical lines mark day boundaries. An orange line marks
+  the selected visit.
+- **Gaps:** undefined values, such as precision when nothing was predicted to
+  move, are left as gaps. A note lists any series that is undefined at every
+  visit. The initialization visit is not charted.
+- **Hover:** shows the day, visit, value and the number of objects scored.
+  Movement metrics show tp/fp/fn counts instead.
+- **Clicking:** click any point to select that visit, then **Open visit N in
+  Scene** to view it.
+- **Scoring rules:** posterior metrics are scored only on objects not observed
+  that visit, as defined by the benchmark (`evaluation/metrics.py`).
+
+The run does not record the hit radius or move threshold. The tab shows the
+defaults of the benchmark's `summarize_visits`, read from the installed
+package: 1 m and 0.1 m. `run_benchmark` never overrides the hit radius. The
+move threshold changes only through `scene-bench --move-threshold`. If
+`summaries.json` is missing or malformed, the Metrics tab shows a message and
+the Scene tab keeps working.
 
 ### View config fields
 

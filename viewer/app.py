@@ -20,6 +20,7 @@ import math
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 import plotly.graph_objects as go
@@ -396,6 +397,77 @@ def display_name(run: Run, object_id: str) -> str:
     return f"{run.labels.get(object_id, '?')} #{object_id}"
 
 
+def fmt_since(minutes: float | None) -> str:
+    if minutes is None:
+        return "never seen"
+    total = max(int(round(minutes)), 0)
+    if total < 60:
+        return f"{total}m"
+    hours, mins = divmod(total, 60)
+    if hours < 24:
+        return f"{hours}h {mins:02d}m"
+    days, hours = divmod(hours, 24)
+    return f"{days}d {hours}h"
+
+
+# --------------------------------------------------------------------------- #
+# Room labels
+# --------------------------------------------------------------------------- #
+
+LABEL_CHAR_PX = 6.3  # approximate width of one 11px label character
+LABEL_HEIGHT_PX = 16
+NOMINAL_PLOT_PX = 700  # rough plot width, used to convert label size to map units
+
+
+def room_label_text(room: Room, inspected: bool) -> str:
+    return room.label + (" · <b>inspected</b>" if inspected else "")
+
+
+def place_room_labels(view: ViewConfig, density_points: list[tuple[float, float]], x_range) -> dict[str, dict]:
+    """Put each room label in the inside corner with the fewest markers under it.
+
+    Density comes from every true and top-1 position in the run, so labels stay put while
+    scrubbing and sit in the same place on both maps.
+    """
+    units_per_px = (x_range[1] - x_range[0]) / NOMINAL_PLOT_PX
+    placements = {}
+    for room in view.rooms:
+        xs = [p[0] for p in room.polygon]
+        ys = [p[1] for p in room.polygon]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        # Size for the longer, inspected variant so the label never outgrows its slot.
+        chars = len(room.label) + len(" · inspected")
+        w = chars * LABEL_CHAR_PX * units_per_px
+        h = LABEL_HEIGHT_PX * units_per_px
+        visual_top, visual_bottom = (y0, y1) if view.reverse_vertical_axis else (y1, y0)
+        step = -1 if not view.reverse_vertical_axis else 1  # direction from the top edge into the room
+        corners = []
+        for vert, y_edge in (("top", visual_top), ("bottom", visual_bottom)):
+            inward = step if vert == "top" else -step
+            ylo, yhi = sorted((y_edge, y_edge + inward * h))
+            for horiz in ("left", "right"):
+                xlo, xhi = (x0, x0 + w) if horiz == "left" else (x1 - w, x1)
+                count = sum(1 for px, py in density_points if xlo <= px <= xhi and ylo <= py <= yhi)
+                corners.append((count, vert, horiz, y_edge))
+        count, vert, horiz, y_edge = min(corners, key=lambda c: c[0])  # stable: ties keep top-left
+        placements[room.id] = dict(
+            x=x0 if horiz == "left" else x1, y=y_edge,
+            xanchor=horiz, yanchor=vert,
+            xshift=4 if horiz == "left" else -4, yshift=-3 if vert == "top" else 3,
+        )
+    return placements
+
+
+def run_density(evaluation_rows: list[dict], view: ViewConfig) -> list[tuple[float, float]]:
+    """Every true and top-1 position in the run (deduplicated), for label placement."""
+    points = set()
+    for row in evaluation_rows:
+        points.add(tuple(round(v, 2) for v in project(row["true_xyz"], view)))
+        if row["predicted_locations"]:
+            points.add(tuple(round(v, 2) for v in project(row["predicted_locations"][0]["xyz"], view)))
+    return sorted(points)
+
+
 # --------------------------------------------------------------------------- #
 # Figures
 # --------------------------------------------------------------------------- #
@@ -412,9 +484,10 @@ class MapState:
     inspected_rooms: set[str]
     all_links: bool
     fallback_observed: list[dict]
+    room_labels: dict[str, dict]
 
 
-def base_figure(title: str, view: ViewConfig, x_range, y_range, inspected_rooms: set[str]) -> go.Figure:
+def base_figure(title: str, view: ViewConfig, x_range, y_range, state: MapState) -> go.Figure:
     fig = go.Figure()
     y_lo, y_hi = y_range
     axis_common = dict(
@@ -445,11 +518,11 @@ def base_figure(title: str, view: ViewConfig, x_range, y_range, inspected_rooms:
         ),
         uirevision="map",  # keep zoom/pan while scrubbing
     )
-    add_house(fig, view, inspected_rooms)
+    add_house(fig, view, state.inspected_rooms, state.room_labels)
     return fig
 
 
-def add_house(fig: go.Figure, view: ViewConfig, inspected_rooms: set[str]) -> None:
+def add_house(fig: go.Figure, view: ViewConfig, inspected_rooms: set[str], room_labels: dict[str, dict]) -> None:
     """Identical layout on both maps: floor plan, room outlines, furniture sprites."""
     images = []
     if view.floor_plan:
@@ -477,12 +550,8 @@ def add_house(fig: go.Figure, view: ViewConfig, inspected_rooms: set[str]) -> No
             # Thin dotted outlines; solid walls only come from a registered floor plan.
             line=dict(color=ROOM_LINE_INSPECTED if inspected else ROOM_LINE, width=1, dash="dot"),
         )
-        xs = [p[0] for p in room.polygon]
-        ys = [p[1] for p in room.polygon]
-        top = min(ys) if view.reverse_vertical_axis else max(ys)
         fig.add_annotation(
-            x=min(xs), y=top, xref="x", yref="y", xanchor="left", yanchor="top", xshift=4, yshift=-3,
-            text=room.label + (" · <b>inspected</b>" if inspected else ""), showarrow=False,
+            **room_labels[room.id], xref="x", yref="y", text=room_label_text(room, inspected), showarrow=False,
             font=dict(size=11, color="#2f6fbf" if inspected else INK_SOFT),
         )
     if view.rooms or view.furniture:
@@ -500,24 +569,59 @@ def empty_message(fig: go.Figure, text: str) -> None:
     )
 
 
-def add_links(fig: go.Figure, state: MapState, view: ViewConfig) -> None:
-    """Prediction → truth links: accent for highlighted objects, faint grey for the rest if asked."""
-    buckets = {True: ([], []), False: ([], [])}
+def add_links(fig: go.Figure, state: MapState, view: ViewConfig) -> dict:
+    """Predicted map only: top-1 prediction → true position, ending in a hollow marker.
+
+    Highlighted objects get accent links; with "Links for all shown" every other object gets a
+    faint grey one. When one object is in focus, the other highlighted links step back.
+    """
+    styles = {
+        "faint": dict(color="rgba(91,102,117,0.35)", width=1, dash="dot"),
+        "hot": dict(color=tint(ACCENT, 0.45 if state.focus else 1.0), width=1.6),
+        "focus": dict(color=ACCENT, width=2.8),
+    }
+    lines = {k: ([], []) for k in styles}
+    ends = {k: ([], [], []) for k in ("hot", "focus")}
     for object_id in state.shown:
         row = state.rows[object_id]
-        hot = object_id in state.highlighted
-        if not row["predicted_locations"] or not (hot or state.all_links):
+        kind = "focus" if object_id == state.focus else ("hot" if object_id in state.highlighted else "faint")
+        if not row["predicted_locations"] or (kind == "faint" and not state.all_links):
             continue
         px, py = project(row["predicted_locations"][0]["xyz"], view)
         tx, ty = project(row["true_xyz"], view)
-        xs, ys = buckets[hot]
+        xs, ys = lines[kind]
         xs += [px, tx, None]
         ys += [py, ty, None]
-    styles = {False: dict(color="rgba(91,102,117,0.35)", width=1, dash="dot"), True: dict(color=ACCENT, width=1.6)}
-    for hot in (False, True):
-        xs, ys = buckets[hot]
+        if kind in ends:
+            ends[kind][0].append(tx)
+            ends[kind][1].append(ty)
+            ends[kind][2].append(object_id)
+    for kind in ("faint", "hot", "focus"):
+        xs, ys = lines[kind]
         if xs:
-            fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", hoverinfo="skip", line=styles[hot]))
+            fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", hoverinfo="skip", line=styles[kind]))
+    return ends
+
+
+def add_link_ends(fig: go.Figure, run: Run, view: ViewConfig, state: MapState, ends) -> None:
+    """Hollow endpoints at the true positions of linked objects (drawn above the glyphs)."""
+    for kind, size, width in (("hot", 10, 2), ("focus", 13, 2.6)):
+        xs, ys, ids = ends[kind]
+        if not xs:
+            continue
+        fig.add_trace(go.Scatter(
+            x=xs, y=ys, mode="markers",
+            marker=dict(
+                symbol="circle", size=size, color="white",
+                line=dict(color=tint(ACCENT, 0.6) if kind == "hot" and state.focus else ACCENT, width=width),
+            ),
+            hovertext=[
+                f"<b>{display_name(run, o)}</b><br>Actual position · top-1 error "
+                f"{fmt_error(state.rows[o]['pred_xyz_error'], view.units)}"
+                for o in ids
+            ],
+            hovertemplate="%{hovertext}<extra></extra>",
+        ))
 
 
 def member_line(run: Run, view: ViewConfig, state: MapState, object_id: str, observed: bool | None) -> str:
@@ -540,57 +644,90 @@ def add_glyphs(fig, run, view, state, points: dict[str, tuple[float, float]], ob
 
     Badges sit at the members' exact (shared) coordinates. Fill shows observation status:
     filled = all observed, hollow = all hidden, half-tone = mixed. Prediction markers
-    (observed=None) are always filled.
+    (observed=None) are always filled. A stack where only some members are highlighted
+    reads "k/n" with an accent ring and a neutral fill, so the whole stack isn't painted
+    as a miss.
     """
     groups: dict[tuple[float, float], list[str]] = defaultdict(list)
     for object_id, (x, y) in points.items():
         groups[(round(x, 3), round(y, 3))].append(object_id)
 
+    neutral = MUTED if state.highlighted else SLATE
     glyphs = []
     for members in groups.values():
         x, y = points[members[0]]
-        hot = any(o in state.highlighted for o in members)
-        color = ACCENT if hot else (MUTED if state.highlighted else SLATE)
+        n = len(members)
+        hot = sum(1 for o in members if o in state.highlighted)
+        fill_color = ACCENT if hot == n else neutral
+        ring_color = ACCENT if hot else neutral
         if observed is None:
             fill_state = "filled"
         else:
             seen = [observed[o] for o in members]
             fill_state = "filled" if all(seen) else ("hollow" if not any(seen) else "mixed")
+        fill = {"filled": fill_color, "hollow": "white", "mixed": tint(fill_color, 0.35)}[fill_state]
+        if fill_state == "filled":
+            ring_width = 2.5 if 0 < hot < n else 1
+            ring = ring_color if 0 < hot < n else "white"
+        else:
+            ring_width, ring = 2, ring_color
+        if n == 1:
+            text, size = "", 11
+        elif 0 < hot < n:
+            text, size = f"{hot}/{n}", 25
+        else:
+            text, size = str(n), 19
+        text_color = "white" if fill_state == "filled" and (hot == n or not state.highlighted) else INK
+
         members = sorted(members, key=lambda o: (o not in state.highlighted, run.labels.get(o, "~")))
-        header = f"<b>{len(members)} objects here</b><br>" if len(members) > 1 else ""
+        header = (
+            f"<b>{n} objects here</b>" + (f" · {hot} highlighted" if hot else "") + "<br>" if n > 1 else ""
+        )
         hover = header + "<br>".join(
             member_line(run, view, state, o, None if observed is None else observed[o]) for o in members[:14]
         )
-        if len(members) > 14:
-            hover += f"<br>… {len(members) - 14} more"
-        glyphs.append((hot, x, y, len(members), color, fill_state, hover))
+        if n > 14:
+            hover += f"<br>… {n - 14} more"
+        glyphs.append(dict(
+            hot=hot, x=x, y=y, text=text, size=size + (2 if hot else 0), fill=fill, ring=ring,
+            ring_width=ring_width, text_color=text_color, hover=hover,
+        ))
 
-    glyphs.sort(key=lambda g: (g[0], g[3]))  # highlighted drawn last (on top)
-    fills = {"filled": lambda c: c, "hollow": lambda c: "white", "mixed": lambda c: tint(c, 0.35)}
+    glyphs.sort(key=lambda g: g["hot"] > 0)  # highlighted drawn last (on top)
     fig.add_trace(go.Scatter(
-        x=[g[1] for g in glyphs],
-        y=[g[2] for g in glyphs],
+        x=[g["x"] for g in glyphs],
+        y=[g["y"] for g in glyphs],
         mode="markers+text",
-        text=[str(g[3]) if g[3] > 1 else "" for g in glyphs],
+        text=[g["text"] for g in glyphs],
         textposition="middle center",
-        textfont=dict(size=10, color=["white" if g[5] == "filled" else INK for g in glyphs]),
+        textfont=dict(size=10, color=[g["text_color"] for g in glyphs]),
         marker=dict(
             symbol="circle",
-            size=[(19 if g[3] > 1 else 11) + (2 if g[0] else 0) for g in glyphs],
-            color=[fills[g[5]](g[4]) for g in glyphs],
-            line=dict(
-                color=["white" if g[5] == "filled" else g[4] for g in glyphs],
-                width=[1 if g[5] == "filled" else 2 for g in glyphs],
-            ),
-            opacity=[1.0 if g[0] or not state.highlighted else 0.75 for g in glyphs],
+            size=[g["size"] for g in glyphs],
+            color=[g["fill"] for g in glyphs],
+            line=dict(color=[g["ring"] for g in glyphs], width=[g["ring_width"] for g in glyphs]),
+            opacity=[1.0 if g["hot"] or not state.highlighted else 0.75 for g in glyphs],
         ),
-        hovertext=[g[6] for g in glyphs],
+        hovertext=[g["hover"] for g in glyphs],
         hovertemplate="%{hovertext}<extra></extra>",
     ))
 
 
+def add_focus_callout(fig: go.Figure, x: float, y: float, text: str) -> None:
+    """A large ring plus a named callout, so the selected object is easy to find."""
+    fig.add_trace(go.Scatter(
+        x=[x], y=[y], mode="markers", hoverinfo="skip",
+        marker=dict(size=30, symbol="circle-open", color=ACCENT, line=dict(width=2.5)),
+    ))
+    fig.add_annotation(
+        x=x, y=y, xref="x", yref="y", text=f"<b>{text}</b>", showarrow=True,
+        arrowhead=0, arrowwidth=1.5, arrowcolor=ACCENT, ax=46, ay=-42, standoff=15,
+        font=dict(size=12, color=INK), bgcolor="white", bordercolor=ACCENT, borderwidth=1.5, borderpad=3,
+    )
+
+
 def prediction_figure(run, view, state: MapState, x_range, y_range, phase: str) -> go.Figure:
-    fig = base_figure(f"Predicted · top-1 · {phase}", view, x_range, y_range, state.inspected_rooms)
+    fig = base_figure(f"Predicted · top-1 · {phase}", view, x_range, y_range, state)
     if not state.rows:
         empty_message(fig, "Initialization visit: no predictions are scored")
         return fig
@@ -598,14 +735,14 @@ def prediction_figure(run, view, state: MapState, x_range, y_range, phase: str) 
     if not predicted:
         empty_message(fig, "No objects match the filters" if not state.shown else "All shown objects abstained")
         return fig
-    add_links(fig, state, view)
+    ends = add_links(fig, state, view)
     points = {o: project(state.rows[o]["predicted_locations"][0]["xyz"], view) for o in predicted}
     add_glyphs(fig, run, view, state, points, observed=None)
+    add_link_ends(fig, run, view, state, ends)
 
     focus = state.focus
     if focus is not None and focus in state.rows:
-        row = state.rows[focus]
-        candidates = row["predicted_locations"]
+        candidates = state.rows[focus]["predicted_locations"]
         if candidates:
             fig.add_trace(go.Scatter(
                 x=[project(c["xyz"], view)[0] for c in candidates],
@@ -615,7 +752,7 @@ def prediction_figure(run, view, state: MapState, x_range, y_range, phase: str) 
                 textposition="top right",
                 textfont=dict(size=12, color=ACCENT),
                 marker=dict(
-                    size=[max(24 - 3 * i, 12) for i in range(len(candidates))],
+                    size=[max(22 - 3 * i, 12) for i in range(len(candidates))],
                     symbol="diamond-open", color=ACCENT, line=dict(width=2),
                 ),
                 hovertext=[
@@ -625,22 +762,16 @@ def prediction_figure(run, view, state: MapState, x_range, y_range, phase: str) 
                 ],
                 hovertemplate="%{hovertext}<extra></extra>",
             ))
-        tx, ty = project(row["true_xyz"], view)
-        fig.add_trace(go.Scatter(
-            x=[tx], y=[ty], mode="markers",
-            marker=dict(size=17, symbol="star", color=ACCENT, line=dict(color="white", width=1)),
-            hovertext=[f"<b>{display_name(run, focus)}</b><br>Actual position"],
-            hovertemplate="%{hovertext}<extra></extra>",
-        ))
+            fx, fy = project(candidates[0]["xyz"], view)
+            add_focus_callout(fig, fx, fy, f"{display_name(run, focus)} · predicted")
     return fig
 
 
 def actual_figure(run, view, state: MapState, x_range, y_range) -> go.Figure:
-    fig = base_figure("Actual scene", view, x_range, y_range, state.inspected_rooms)
+    fig = base_figure("Actual scene", view, x_range, y_range, state)
     if state.rows:
         points = {o: project(state.rows[o]["true_xyz"], view) for o in state.shown}
         observed = {o: state.rows[o]["observed_this_visit"] for o in state.shown}
-        add_links(fig, state, view)
     else:
         # Initialization visit: only the observed objects have known positions.
         points = {o["id"]: project(o["position_xyz"], view) for o in state.fallback_observed if o["id"] in state.shown}
@@ -648,14 +779,287 @@ def actual_figure(run, view, state: MapState, x_range, y_range) -> go.Figure:
     if not points:
         empty_message(fig, "No objects match the filters")
         return fig
-    add_glyphs(fig, run, view, state, points, observed)
+    add_glyphs(fig, run, view, state, points, observed)  # no error lines here: those live on the Predicted map
     if state.focus is not None and state.focus in points:
         fx, fy = points[state.focus]
-        fig.add_trace(go.Scatter(
-            x=[fx], y=[fy], mode="markers", hoverinfo="skip",
-            marker=dict(size=26, symbol="circle-open", color=ACCENT, line=dict(width=2)),
-        ))
+        add_focus_callout(fig, fx, fy, f"{display_name(run, state.focus)} · actual")
     return fig
+
+
+# --------------------------------------------------------------------------- #
+# Metrics tab
+# --------------------------------------------------------------------------- #
+
+# Phase style is shared by every chart: Prior dashed with hollow markers, Posterior solid and filled.
+PHASE_STYLE = {
+    "prior": dict(dash="dash", symbol="circle-open", label="Prior"),
+    "posterior": dict(dash="solid", symbol="circle", label="Posterior"),
+}
+# Movement metrics get their own hues (accent stays reserved for the selected visit); F1 is
+# the headline, so it also gets the heaviest line.
+MOVEMENT_METRICS = (
+    ("precision", "Precision", "#257de0", 1.6),
+    ("recall", "Recall", "#00a888", 1.6),
+    ("f1", "F1", SLATE, 2.6),
+)
+METRIC_HEIGHT = 270
+
+
+class SummariesUnavailable(Exception):
+    pass
+
+
+@st.cache_data(show_spinner=False)
+def load_summaries(run_dir: str) -> list[dict]:
+    path = Path(run_dir) / "summaries.json"
+    if not path.is_file():
+        raise SummariesUnavailable(f"`{path}` was not found. Re-export the run to get per-visit metrics.")
+    try:
+        data = json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise SummariesUnavailable(f"`{path}` is not valid JSON: {exc}") from exc
+    if not isinstance(data, list) or not all(
+        isinstance(s, dict) and {"visit_index", "day_id", "prior", "posterior"} <= s.keys() for s in data
+    ):
+        raise SummariesUnavailable(f"`{path}` does not have the benchmark's per-visit summary layout.")
+    return data
+
+
+def benchmark_metric_defaults() -> dict | None:
+    """Thresholds the benchmark scores with, read from its own `summarize_visits` signature.
+
+    The run export does not record them; `run_benchmark` never overrides `hit_radius_m`, and
+    `move_threshold_m` only changes through `scene-bench --move-threshold`.
+    """
+    try:
+        import inspect
+
+        from scene_bench.evaluation.metrics import summarize_visits
+    except ImportError:
+        return None
+    params = inspect.signature(summarize_visits).parameters
+    return {name: params[name].default for name in ("move_threshold_m", "hit_radius_m", "ks")}
+
+
+def legend_key(items: list[tuple[str, str, str]]) -> str:
+    """Inline HTML legend: (label, color, 'solid'|'dash'|'thick')."""
+    parts = []
+    for label, color, style in items:
+        border = {"solid": "2px solid", "dash": "2px dashed", "thick": "3px solid"}[style]
+        parts.append(
+            f"<span style='white-space:nowrap'><span style='display:inline-block;width:22px;"
+            f"border-top:{border} {color};vertical-align:middle;margin-right:4px'></span>{label}</span>"
+        )
+    return "&nbsp;&nbsp;".join(parts)
+
+
+PHASE_KEY = legend_key([("Prior ○", SLATE, "dash"), ("Posterior ●", SLATE, "solid")])
+
+
+def select_visit_from_chart(chart_key: str) -> None:
+    points = st.session_state[chart_key]["selection"]["points"]
+    if points:
+        st.session_state["visit"] = int(round(points[0]["x"]))
+
+
+def metric_figure(series: list[dict], *, visits: list[int], selected: int | None, day_starts: list[tuple[int, int]],
+                  y_title: str, y_range=None) -> go.Figure:
+    fig = go.Figure()
+    # Headroom above the data keeps the day labels (top of the plot) clear of the markers.
+    values = [v for s in series for v in s["y"] if v is not None]
+    top = y_range[1] if y_range else max(values, default=0) or 1.0
+    y_axis_range = [0, top * 1.14]
+    for s in series:
+        style = PHASE_STYLE[s["phase"]]
+        fig.add_trace(go.Scatter(
+            x=visits, y=s["y"], name=s["name"], mode="lines+markers", connectgaps=False,
+            line=dict(color=s["color"], width=s.get("width", 2), dash=style["dash"]),
+            marker=dict(symbol=style["symbol"], size=7, color=s["color"], line=dict(width=1.5, color=s["color"])),
+            selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)),
+            hovertext=s["hover"], hovertemplate="%{hovertext}<extra></extra>",
+        ))
+    for day_number, start in day_starts[1:]:
+        fig.add_vline(x=start - 0.5, line=dict(color="#d5d9de", width=1))
+    for day_number, start in day_starts:
+        fig.add_annotation(
+            x=start - 0.5, y=1, xref="x", yref="paper", xanchor="left", yanchor="top", showarrow=False,
+            text=f"day {day_number}", font=dict(size=10, color=INK_SOFT), xshift=3, bgcolor="rgba(255,255,255,0.8)",
+        )
+    if selected is not None:
+        fig.add_vline(x=selected, line=dict(color=ACCENT, width=1.8))
+        fig.add_annotation(
+            x=selected, y=1, xref="x", yref="paper", yanchor="bottom", showarrow=False, yshift=1,
+            text=f"<b>visit {selected}</b>", font=dict(size=11, color=ACCENT),
+        )
+    fig.update_layout(
+        height=METRIC_HEIGHT,
+        margin=dict(l=56, r=10, t=22, b=36),
+        showlegend=False,  # the key sits in each chart's title line, clear of the markers
+        plot_bgcolor="white", paper_bgcolor="white",
+        hovermode="closest",
+        hoverlabel=dict(bgcolor="white", font=dict(color=INK, size=12), bordercolor="#c4c8ce", align="left"),
+        clickmode="event+select",
+        dragmode=False,
+        xaxis=dict(
+            title=dict(text="Visit (global index)", font=dict(size=11, color=INK_SOFT)),
+            range=[visits[0] - 0.7, visits[-1] + 0.7], dtick=5, showgrid=False, zeroline=False,
+            showline=True, linecolor="#c4c8ce", tickfont=dict(color=INK_SOFT, size=11),
+        ),
+        yaxis=dict(
+            title=dict(text=y_title, font=dict(size=11, color=INK_SOFT)), range=y_axis_range,
+            gridcolor="#eef0f2", zeroline=False, showline=False, tickfont=dict(color=INK_SOFT, size=11),
+        ),
+    )
+    return fig
+
+
+def render_metrics(run: Run, view: ViewConfig, run_dir: Path, visit_index: int) -> None:
+    try:
+        summaries = sorted(load_summaries(str(run_dir.resolve())), key=lambda s: s["visit_index"])
+    except SummariesUnavailable as exc:
+        st.warning(f"Metrics are unavailable: {exc} The Scene tab still works.")
+        return
+    summaries = [s for s in summaries if s["visit_index"] in run.scored_visits]  # never the init visit
+    if not summaries:
+        st.info("This run has no scored visits to chart.")
+        return
+
+    visits = [s["visit_index"] for s in summaries]
+    ks = sorted({int(k) for s in summaries for p in PHASES for k in s[p]["all_objects"]["hit_at_k"]})
+    day_starts, seen_days = [], set()
+    for s in summaries:
+        if s["day_id"] not in seen_days:
+            seen_days.add(s["day_id"])
+            day_starts.append((run.day_order.index(s["day_id"]) + 1, s["visit_index"]))
+    selected = visit_index if visit_index in visits else None
+
+    def where(s: dict) -> str:
+        day = s["day_id"]
+        return f"Visit {s['visit_index']} · day {run.day_order.index(day) + 1}/{len(run.day_order)} ({day})"
+
+    def fmt(value, digits=3, unit="") -> str:
+        return "undefined" if value is None else f"{value:.{digits}f}{unit}"
+
+    # ---- Header -------------------------------------------------------------- #
+    defaults = benchmark_metric_defaults()
+    if defaults:
+        settings = (
+            f"Hit radius {defaults['hit_radius_m']:g} {view.units} · move threshold "
+            f"{defaults['move_threshold_m']:g} {view.units}: the benchmark's `summarize_visits` defaults. "
+            "The run export does not record them; values below are read as saved in `summaries.json`."
+        )
+    else:
+        settings = "Values are read as saved in `summaries.json`; the benchmark's thresholds could not be imported."
+    c_head, c_open = st.columns([6, 1.3], vertical_alignment="center")
+    with c_head:
+        sel_text = (
+            f"**Selected:** visit {visit_index}" if selected is not None
+            else f"**Selected:** visit {visit_index} (initialization, not scored, so not charted)"
+        )
+        st.markdown(
+            f"{sel_text} &nbsp;·&nbsp; click any point to select its visit  \n"
+            f"<span style='font-size:0.9rem'>{PHASE_KEY}</span> &nbsp;·&nbsp; "
+            f"<span style='color:{INK_SOFT}; font-size:0.85rem'>per-visit values, no smoothing · gaps = undefined · "
+            "posterior is scored only on objects not observed this visit</span>  \n"
+            f"<span style='color:{INK_SOFT}; font-size:0.8rem'>{settings}</span>",
+            unsafe_allow_html=True,
+        )
+    with c_open:
+        st.button(
+            f"Open visit {visit_index} in Scene", width="stretch",
+            on_click=lambda: st.session_state.update(tab="Scene"),
+        )
+
+    def chart(name: str, fig: go.Figure, series: list[dict], why: str = "") -> None:
+        missing = [s["name"] for s in series if all(v is None for v in s["y"])]
+        if missing:
+            st.caption(f"Undefined at every visit, so not drawn: {', '.join(missing)}{why}")
+        key = f"metric::{name}::{visit_index}"  # fresh widget per visit, so old clicks don't linger
+        st.plotly_chart(
+            fig, key=key, on_select=partial(select_visit_from_chart, key), selection_mode="points",
+            config={"displaylogo": False, "displayModeBar": False},
+        )
+
+    # ---- 1. Movement detection ---------------------------------------------- #
+    metric_key = legend_key([(label, color, "thick" if width > 2 else "solid") for _, label, color, width in MOVEMENT_METRICS])
+    st.markdown(
+        f"**Movement detection** · predicted moves &nbsp;&nbsp;<span style='font-size:0.9rem'>{metric_key}</span>"
+        f"&nbsp;&nbsp;<span style='color:{INK_SOFT}; font-size:0.85rem'>(line style = phase)</span>",
+        unsafe_allow_html=True,
+    )
+    series = []
+    for phase in PHASES:
+        for metric, label, color, width in MOVEMENT_METRICS:
+            series.append(dict(
+                phase=phase, color=color, width=width, name=f"{label} · {PHASE_STYLE[phase]['label']}",
+                y=[s[phase]["movement"][metric] for s in summaries],
+                hover=[
+                    f"<b>{PHASE_STYLE[phase]['label']} · {label}</b><br>{where(s)}<br>"
+                    f"{label} = {fmt(s[phase]['movement'][metric])}<br>"
+                    f"tp {s[phase]['movement']['counts']['tp']} · fp {s[phase]['movement']['counts']['fp']} · "
+                    f"fn {s[phase]['movement']['counts']['fn']}"
+                    for s in summaries
+                ],
+            ))
+    chart("movement", metric_figure(series, visits=visits, selected=selected, day_starts=day_starts,
+                                     y_title="Score", y_range=[0, 1]),
+          series, " (precision needs at least one predicted move: tp + fp > 0).")
+
+    # ---- 2. Location error ---------------------------------------------------- #
+    c_title, c_toggle = st.columns([5, 1.6], vertical_alignment="bottom")
+    with c_title:
+        st.markdown("**Location error** · median top-1 XYZ error")
+    with c_toggle:
+        err_subset = st.segmented_control(
+            "Objects", options=("all_objects", "movers"), default="all_objects", required=True, key="err_subset",
+            format_func=lambda o: "All objects" if o == "all_objects" else "Movers", label_visibility="collapsed",
+        )
+    series = [
+        dict(
+            phase=phase, color=SLATE, name=PHASE_STYLE[phase]["label"],
+            y=[s[phase][err_subset]["median_xyz_error"] for s in summaries],
+            hover=[
+                f"<b>{PHASE_STYLE[phase]['label']} · median top-1 error</b><br>{where(s)}<br>"
+                f"{fmt(s[phase][err_subset]['median_xyz_error'], 2, ' ' + view.units)}<br>"
+                f"{s[phase][err_subset]['num_scored']} {'movers' if err_subset == 'movers' else 'objects'} scored"
+                for s in summaries
+            ],
+        )
+        for phase in PHASES
+    ]
+    chart("error", metric_figure(series, visits=visits, selected=selected, day_starts=day_starts,
+                                  y_title=f"Median error ({view.units})"), series)
+
+    # ---- 3. Hit@K -------------------------------------------------------------- #
+    c_title, c_k, c_toggle = st.columns([3.9, 1.1, 1.6], vertical_alignment="bottom")
+    radius = f"{defaults['hit_radius_m']:g} {view.units}" if defaults else "the benchmark's hit radius"
+    with c_title:
+        st.markdown(f"**Hit@K** · share of objects with a candidate within {radius} among the top K")
+    with c_k:
+        k = st.segmented_control(
+            "K", options=ks, default=ks[0], required=True, key="hit_k", format_func=lambda v: f"K={v}",
+            label_visibility="collapsed",
+        )
+    with c_toggle:
+        hit_subset = st.segmented_control(
+            "Objects", options=("all_objects", "movers"), default="all_objects", required=True, key="hit_subset",
+            format_func=lambda o: "All objects" if o == "all_objects" else "Movers", label_visibility="collapsed",
+        )
+    series = [
+        dict(
+            phase=phase, color=SLATE, name=PHASE_STYLE[phase]["label"],
+            y=[s[phase][hit_subset]["hit_at_k"].get(str(k)) for s in summaries],
+            hover=[
+                f"<b>{PHASE_STYLE[phase]['label']} · Hit@{k}</b><br>{where(s)}<br>"
+                f"Hit@{k} = {fmt(s[phase][hit_subset]['hit_at_k'].get(str(k)))}<br>"
+                f"{s[phase][hit_subset]['num_scored']} {'movers' if hit_subset == 'movers' else 'objects'} scored"
+                for s in summaries
+            ],
+        )
+        for phase in PHASES
+    ]
+    chart("hit", metric_figure(series, visits=visits, selected=selected, day_starts=day_starts,
+                                y_title=f"Hit@{k}", y_range=[0, 1]), series)
 
 
 # --------------------------------------------------------------------------- #
@@ -665,6 +1069,51 @@ def actual_figure(run, view, state: MapState, x_range, y_range) -> go.Figure:
 
 def toggle_chip() -> None:
     st.session_state["miss_chip"] = not st.session_state["miss_chip"]
+
+
+def select_miss(list_key: str, names: list[str]) -> None:
+    """Miss-list click → inspected object (clicking the selected row again clears it)."""
+    selection = st.session_state[list_key]["selection"]["rows"]
+    st.session_state["focus_name"] = names[selection[0]] if selection else NONE_LABEL
+
+
+def miss_list(run: Run, view: ViewConfig, rows: dict[str, dict], misses: set[str], before: dict,
+              focus: str | None, list_key_suffix: str) -> None:
+    """Compact, clickable list of hidden misses, largest top-1 error first."""
+    ordered = sorted(misses, key=lambda o: (-rows[o]["pred_xyz_error"], object_sort_key(o)))
+    st.markdown(
+        f"**Hidden misses · {len(ordered)}** <span style='color:{INK_SOFT}'>· click a row</span>",
+        unsafe_allow_html=True,
+    )
+    if not ordered:
+        st.caption("No hidden object misses by the threshold at this visit.")
+        return
+    now = before["time_minutes"]
+    table = []
+    for o in ordered:
+        seen = before["last_seen"].get(o)
+        table.append({
+            "Object": display_name(run, o),
+            f"Error ({view.units})": rows[o]["pred_xyz_error"],
+            "Last seen": fmt_since(None if seen is None else now - seen["observed_at_minutes"]) + (
+                "" if seen is None else " ago"
+            ),
+        })
+    names = [r["Object"] for r in table]
+    # The key carries the current focus, so the highlighted row always matches the inspector.
+    key = f"miss_list::{list_key_suffix}::{focus}"
+    st.dataframe(
+        table, key=key, hide_index=True, width="stretch",
+        height=min(38 + 35 * len(table), MAP_HEIGHT - 40),
+        on_select=partial(select_miss, key, names), selection_mode="single-row",
+        selection_default={"selection": {"rows": [names.index(display_name(run, focus))]}}
+        if focus in misses else None,
+        column_config={
+            "Object": st.column_config.TextColumn(),
+            f"Error ({view.units})": st.column_config.NumberColumn(format="%.2f", width="small"),
+            "Last seen": st.column_config.TextColumn(width="small"),
+        },
+    )
 
 
 def main() -> None:
@@ -691,6 +1140,7 @@ def main() -> None:
 
     run = build_run(visit_records, evaluation_rows)
     x_range, y_range = axis_bounds(visit_records, evaluation_rows, view)
+    room_labels = place_room_labels(view, run_density(evaluation_rows, view), x_range) if view.rooms else {}
     visit_indices = sorted(run.visits)
     scored = set(run.scored_visits)
 
@@ -701,9 +1151,11 @@ def main() -> None:
     st.session_state.setdefault("all_links", False)
     st.session_state.setdefault("miss_chip", False)
     st.session_state.setdefault("focus_name", NONE_LABEL)
+    st.session_state.setdefault("phase", "prior")
+    st.session_state.setdefault("tab", "Scene")
 
-    # ---- Visit controls (above the maps) ----------------------------------- #
-    c_visit, c_jump, c_phase = st.columns([7, 1.5, 1.6], vertical_alignment="bottom")
+    # ---- Shared visit selector (drives both tabs) --------------------------- #
+    c_visit, c_jump = st.columns([7, 1.6], vertical_alignment="bottom")
     with c_visit:
         visit_index = st.select_slider(
             "Visit", options=visit_indices, key="visit",
@@ -716,13 +1168,18 @@ def main() -> None:
             disabled=first_scored is None or visit_index == first_scored,
             on_click=lambda: st.session_state.update(visit=first_scored),
         )
-    with c_phase:
-        phase = st.segmented_control(
-            "Phase", options=PHASES, default="prior", required=True,
-            format_func=str.capitalize, key="phase",
-        )
 
+    scene_tab, metrics_tab = st.tabs(["Scene", "Metrics"], key="tab", on_change="rerun")
+    with metrics_tab:
+        render_metrics(run, view, run_dir, visit_index)
+    with scene_tab:
+        render_scene(run, view, visit_index, scored, x_range, y_range, room_labels)
+
+
+def render_scene(run: Run, view: ViewConfig, visit_index: int, scored: set[int], x_range, y_range,
+                 room_labels: dict[str, dict]) -> None:
     record = run.visits[visit_index]
+    phase = st.session_state["phase"]
     rows = run.rows.get((visit_index, phase), {})
     hidden_only = st.session_state["hidden_only"]
     min_error = st.session_state["min_error"]
@@ -769,7 +1226,12 @@ def main() -> None:
     before = record["before"]
     day_id = before["day_id"]
     rooms = record["observation"]["inspected_room_ids"]
-    c_chip, c_info = st.columns([1.6, 7], vertical_alignment="center")
+    c_chip, c_phase, c_info = st.columns([1.6, 1.5, 6], vertical_alignment="center")
+    with c_phase:
+        st.segmented_control(
+            "Phase", options=PHASES, required=True, format_func=str.capitalize, key="phase",
+            label_visibility="collapsed",
+        )
     with c_chip:
         if view.miss_threshold is not None:
             active = st.session_state["miss_chip"]
@@ -778,7 +1240,7 @@ def main() -> None:
                 key="miss_chip_button", type="primary" if active else "secondary", width="stretch",
                 on_click=toggle_chip, disabled=not rows,
                 help="Highlight objects hidden this visit whose saved top-1 error is at least the "
-                "threshold, and draw their prediction → truth links.",
+                "threshold, link their predictions to the truth, and list them beside the maps.",
             )
     with c_info:
         visit_label = (
@@ -801,8 +1263,13 @@ def main() -> None:
     state = MapState(
         rows=rows, shown=shown, highlighted=highlighted, focus=focus, inspected_rooms=set(rooms),
         all_links=st.session_state["all_links"], fallback_observed=record["observation"]["observed_objects"],
+        room_labels=room_labels,
     )
-    left, right = st.columns(2, gap="small")
+    show_list = st.session_state["miss_chip"] and bool(rows) and view.miss_threshold is not None
+    if show_list:
+        left, right, side = st.columns([1, 1, 0.72], gap="small")
+    else:
+        left, right = st.columns(2, gap="small")
     with left:
         st.plotly_chart(
             prediction_figure(run, view, state, x_range, y_range, phase),
@@ -810,10 +1277,14 @@ def main() -> None:
         )
     with right:
         st.plotly_chart(actual_figure(run, view, state, x_range, y_range), key="actual_map", config={"displaylogo": False})
+    if show_list:
+        with side:
+            miss_list(run, view, rows, misses, before, focus, f"{visit_index}::{phase}")
     st.caption(
         "● filled = observed this visit · ○ hollow = hidden · ◐ half-tone = mixed group · "
-        "number = objects at the same spot (hover lists them) · "
-        f"<span style='color:{ACCENT}'>■</span> highlighted, with prediction → truth links",
+        "number = objects at the same spot, k/n = k of them highlighted (hover lists them) · "
+        f"<span style='color:{ACCENT}'>■</span> highlighted · Predicted map: line from top-1 prediction "
+        "to the hollow true position",
         unsafe_allow_html=True,
     )
 
