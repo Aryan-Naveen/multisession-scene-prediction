@@ -1,0 +1,8 @@
+{
+  "name": "HOMER+ top-down (X/Z)",
+  "coordinate_indices": [0, 2],
+  "axis_labels": ["X", "Z"],
+  "units": "m",
+  "show_grid": false,
+  "reverse_vertical_axis": false
+}

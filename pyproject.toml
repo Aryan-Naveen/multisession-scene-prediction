@@ -9,6 +9,12 @@ dependencies = []
 [project.scripts]
 scene-bench = "scene_bench.cli:main"
 
+[project.optional-dependencies]
+viz = [
+    "plotly>=7.2.0",
+    "streamlit>=1.65.0",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

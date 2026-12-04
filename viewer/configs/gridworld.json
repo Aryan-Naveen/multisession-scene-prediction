@@ -1,0 +1,9 @@
+{
+  "name": "Gridworld (column/row)",
+  "coordinate_indices": [0, 1],
+  "axis_labels": ["Column", "Row"],
+  "units": "cells",
+  "show_grid": true,
+  "grid_step": 1,
+  "reverse_vertical_axis": true
+}
