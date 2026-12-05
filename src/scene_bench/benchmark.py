@@ -13,11 +13,15 @@ from .evaluation.metrics import VisitSummary, summarize_visits
 from .evaluation.records import EvaluationRow, ReplayDay, VisitRecord
 from .evaluation.simulate import Simulation
 from .models.base import ScenePredictionModel
+from .models.histogram import HistogramModel
 from .models.last_seen import LastSeenModel
 from .protocol.sampler import generate_sessions, generate_visit_plan
 
 DATASETS = ("homer-plus",)
-MODELS: dict[str, Callable[[], ScenePredictionModel]] = {"last-seen": LastSeenModel}
+MODELS: dict[str, Callable[[], ScenePredictionModel]] = {
+    "last-seen": LastSeenModel,
+    "histogram": HistogramModel,
+}
 
 
 @dataclass(frozen=True)

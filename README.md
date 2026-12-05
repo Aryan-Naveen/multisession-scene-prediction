@@ -118,26 +118,41 @@ all on the global visit index. They plot the values exactly as saved, without
 recomputing or smoothing them:
 
 1. **Movement detection**: precision, recall and F1 of predicted moves.
-2. **Location error**: median top-1 XYZ error, in the config's units. You can
-   switch between All objects and Movers.
+2. **Median top-1 XYZ error**, in the config's units. You can switch between
+   All objects and Movers.
 3. **Hit@K**: the share of objects with a candidate within the hit radius
    among the top K. You can switch between All objects and Movers. The K
    choices are read from the saved `hit_at_k` keys.
 
 How the charts work:
-- **Line style:** Prior is dashed with hollow markers and Posterior is solid
-  with filled markers, in every chart.
-- **Markers:** grey vertical lines mark day boundaries. An orange line marks
-  the selected visit.
-- **Gaps:** undefined values, such as precision when nothing was predicted to
-  move, are left as gaps. A note lists any series that is undefined at every
-  visit. The initialization visit is not charted.
+- **Phase:** one shared **Prior / Posterior** control drives all three charts.
+- **Color shows the model.** Last Seen is slate. Muted teal and rust are
+  reserved for baselines added later. The run export doesn't name its model,
+  so the label comes from the benchmark's model registry, which currently has
+  only `last-seen`.
+- **Line style shows the metric** in the movement chart: precision dashed,
+  recall dotted, F1 solid and slightly heavier.
+- **Alignment:** all three charts share the x-range and fixed margins, so a
+  visit sits at the same horizontal position in each. Only the bottom chart
+  shows the visit axis and day labels. Faint vertical lines mark day
+  boundaries.
+- **Markers:** per-visit markers are not drawn. The selected visit gets a thin
+  neutral line and a marker on each series. Rates use percentage axes. Error
+  uses the run's distance units.
+- **Undefined vs. zero:** an undefined value (an empty denominator, such as
+  precision with no predicted moves) breaks the line and gets a small muted
+  tick below the plot. Hover the tick for the reason. A zero is drawn on the
+  0% line: as a segment, or as a small dot when both neighbouring visits are
+  undefined. A series that is undefined throughout the run is explained in the
+  legend, for example "Precision — no predicted moves". The other series stay
+  visible.
 - **Hover:** shows the day, visit, value and the number of objects scored.
   Movement metrics show tp/fp/fn counts instead.
-- **Clicking:** click any point to select that visit, then **Open visit N in
+- **Clicking:** click a line to select that visit, then **Open visit N in
   Scene** to view it.
-- **Scoring rules:** posterior metrics are scored only on objects not observed
-  that visit, as defined by the benchmark (`evaluation/metrics.py`).
+- **Definitions:** metric definitions, thresholds and scoring rules (for
+  example, posterior is scored only on objects not observed that visit) are in
+  the collapsible **Metric definitions and thresholds** section.
 
 The run does not record the hit radius or move threshold. The tab shows the
 defaults of the benchmark's `summarize_visits`, read from the installed

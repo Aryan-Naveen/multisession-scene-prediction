@@ -790,19 +790,24 @@ def actual_figure(run, view, state: MapState, x_range, y_range) -> go.Figure:
 # Metrics tab
 # --------------------------------------------------------------------------- #
 
-# Phase style is shared by every chart: Prior dashed with hollow markers, Posterior solid and filled.
-PHASE_STYLE = {
-    "prior": dict(dash="dash", symbol="circle-open", label="Prior"),
-    "posterior": dict(dash="solid", symbol="circle", label="Posterior"),
-}
-# Movement metrics get their own hues (accent stays reserved for the selected visit); F1 is
-# the headline, so it also gets the heaviest line.
+# Color encodes the model: slate for this run's model, muted teal and rust reserved for
+# baselines added later. Line style encodes the movement metric; F1 is slightly heavier.
+TEAL = "#4a8f8b"
+RUST = "#b0623f"
+MODEL_PALETTE = (SLATE, TEAL, RUST)
 MOVEMENT_METRICS = (
-    ("precision", "Precision", "#257de0", 1.6),
-    ("recall", "Recall", "#00a888", 1.6),
-    ("f1", "F1", SLATE, 2.6),
+    # key, label, dash, width
+    ("precision", "Precision", "dash", 1.6),
+    ("recall", "Recall", "dot", 1.8),
+    ("f1", "F1", "solid", 2.4),
 )
-METRIC_HEIGHT = 270
+SELECTION_LINE = "#9aa1a9"
+DAY_LINE = "#e6e9ec"
+GRID = "#f1f3f5"
+MISSING_TICK = "#b9bfc7"
+PLOT_HEIGHT = 170  # plot-area height, identical for all three charts
+MARGIN = dict(l=64, r=18, t=8)  # fixed so the plot areas line up exactly
+BOTTOM_AXIS_SPACE = 70  # visit ticks, day labels and axis title, bottom chart only
 
 
 class SummariesUnavailable(Exception):
@@ -841,19 +846,40 @@ def benchmark_metric_defaults() -> dict | None:
     return {name: params[name].default for name in ("move_threshold_m", "hit_radius_m", "ks")}
 
 
-def legend_key(items: list[tuple[str, str, str]]) -> str:
-    """Inline HTML legend: (label, color, 'solid'|'dash'|'thick')."""
+def run_model_label() -> tuple[str, str]:
+    """(label, provenance). The export does not name the model; the benchmark registry may pin it down."""
+    try:
+        from scene_bench.benchmark import MODELS
+    except ImportError:
+        return "This run", "the run export does not record which model produced it"
+    if len(MODELS) == 1:
+        name = next(iter(MODELS))
+        return name.replace("-", " ").title(), f"the only model in the benchmark registry (`{name}`)"
+    return "This run", "the run export does not record which model produced it"
+
+
+def swatch(color: str, dash: str = "solid", width: float = 2, muted: bool = False) -> str:
+    style = {"solid": "solid", "dash": "dashed", "dot": "dotted"}[dash]
+    return (
+        f"<span style='display:inline-block;width:24px;border-top:{max(width, 1.5):.1f}px {style} {color};"
+        f"vertical-align:middle;margin-right:5px;opacity:{0.45 if muted else 1}'></span>"
+    )
+
+
+def legend_html(items: list[dict]) -> str:
+    """Inline legend; series undefined throughout the run read e.g. "Precision — no predicted moves"."""
     parts = []
-    for label, color, style in items:
-        border = {"solid": "2px solid", "dash": "2px dashed", "thick": "3px solid"}[style]
-        parts.append(
-            f"<span style='white-space:nowrap'><span style='display:inline-block;width:22px;"
-            f"border-top:{border} {color};vertical-align:middle;margin-right:4px'></span>{label}</span>"
-        )
-    return "&nbsp;&nbsp;".join(parts)
-
-
-PHASE_KEY = legend_key([("Prior ○", SLATE, "dash"), ("Posterior ●", SLATE, "solid")])
+    for item in items:
+        if item.get("absent"):
+            parts.append(
+                f"<span style='white-space:nowrap;color:{INK_SOFT}'>{swatch(item['color'], item['dash'], item['width'], True)}"
+                f"{item['label']} — {item['absent']}</span>"
+            )
+        else:
+            parts.append(
+                f"<span style='white-space:nowrap'>{swatch(item['color'], item['dash'], item['width'])}{item['label']}</span>"
+            )
+    return "<span style='font-size:0.88rem'>" + " &nbsp;&nbsp; ".join(parts) + "</span>"
 
 
 def select_visit_from_chart(chart_key: str) -> None:
@@ -862,52 +888,101 @@ def select_visit_from_chart(chart_key: str) -> None:
         st.session_state["visit"] = int(round(points[0]["x"]))
 
 
-def metric_figure(series: list[dict], *, visits: list[int], selected: int | None, day_starts: list[tuple[int, int]],
-                  y_title: str, y_range=None) -> go.Figure:
+def metric_figure(series: list[dict], *, visits: list[int], selected: int | None,
+                  day_spans: list[tuple[int, int, int]], rate: bool, units: str, bottom: bool,
+                  where: dict[int, str]) -> go.Figure:
+    """One aligned chart. Undefined values break the line and get a muted tick below the zero line."""
     fig = go.Figure()
-    # Headroom above the data keeps the day labels (top of the plot) clear of the markers.
     values = [v for s in series for v in s["y"] if v is not None]
-    top = y_range[1] if y_range else max(values, default=0) or 1.0
-    y_axis_range = [0, top * 1.14]
+    top = 1.0 if rate else (max(values, default=0) or 1.0)
+    floor = -0.14 * top  # strip below the plot for missing-value ticks
+    y_range = [floor, top * 1.06]
+
     for s in series:
-        style = PHASE_STYLE[s["phase"]]
+        if all(v is None for v in s["y"]):
+            continue  # explained in the legend instead
         fig.add_trace(go.Scatter(
-            x=visits, y=s["y"], name=s["name"], mode="lines+markers", connectgaps=False,
-            line=dict(color=s["color"], width=s.get("width", 2), dash=style["dash"]),
-            marker=dict(symbol=style["symbol"], size=7, color=s["color"], line=dict(width=1.5, color=s["color"])),
-            selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)),
+            x=visits, y=s["y"], mode="lines+markers", connectgaps=False, name=s["label"],
+            line=dict(color=s["color"], width=s["width"], dash=s["dash"]),
+            # Invisible, generous hit targets keep hover and click-to-visit without drawing markers.
+            marker=dict(size=14, color=s["color"], opacity=0),
+            selected=dict(marker=dict(opacity=0)), unselected=dict(marker=dict(opacity=0)),
             hovertext=s["hover"], hovertemplate="%{hovertext}<extra></extra>",
         ))
-    for day_number, start in day_starts[1:]:
-        fig.add_vline(x=start - 0.5, line=dict(color="#d5d9de", width=1))
-    for day_number, start in day_starts:
-        fig.add_annotation(
-            x=start - 0.5, y=1, xref="x", yref="paper", xanchor="left", yanchor="top", showarrow=False,
-            text=f"day {day_number}", font=dict(size=10, color=INK_SOFT), xshift=3, bgcolor="rgba(255,255,255,0.8)",
-        )
+        # A value with undefined neighbors on both sides has no segment to draw; give it a small dot so
+        # an isolated 0 still reads as a value, not as a gap.
+        ys = s["y"]
+        lone = [
+            i for i, v in enumerate(ys)
+            if v is not None and (i == 0 or ys[i - 1] is None) and (i == len(ys) - 1 or ys[i + 1] is None)
+        ]
+        if lone:
+            fig.add_trace(go.Scatter(
+                x=[visits[i] for i in lone], y=[ys[i] for i in lone], mode="markers",
+                marker=dict(size=5, color=s["color"]),
+                selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)),
+                hovertext=[s["hover"][i] for i in lone], hovertemplate="%{hovertext}<extra></extra>",
+            ))
+
+    # Missing-value ticks: visits where a series that is defined elsewhere has no value.
+    partial = [s for s in series if any(v is None for v in s["y"]) and any(v is not None for v in s["y"])]
+    tick_x, tick_text = [], []
+    for i, visit in enumerate(visits):
+        gaps = [f"{s['label']} ({s['reasons'][i]})" for s in partial if s["y"][i] is None]
+        if gaps:
+            tick_x.append(visit)
+            tick_text.append(f"<b>{where[visit]}</b><br>Undefined: " + "<br>".join(gaps))
+    if tick_x:
+        fig.add_trace(go.Scatter(
+            x=tick_x, y=[floor * 0.55] * len(tick_x), mode="markers",
+            marker=dict(symbol="line-ns-open", size=9, color=MISSING_TICK, line=dict(width=1.6, color=MISSING_TICK)),
+            selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)),
+            hovertext=tick_text, hovertemplate="%{hovertext}<extra></extra>",
+        ))
+
+    for _, start, _ in day_spans[1:]:
+        fig.add_vline(x=start - 0.5, line=dict(color=DAY_LINE, width=1))
     if selected is not None:
-        fig.add_vline(x=selected, line=dict(color=ACCENT, width=1.8))
-        fig.add_annotation(
-            x=selected, y=1, xref="x", yref="paper", yanchor="bottom", showarrow=False, yshift=1,
-            text=f"<b>visit {selected}</b>", font=dict(size=11, color=ACCENT),
-        )
+        fig.add_vline(x=selected, line=dict(color=SELECTION_LINE, width=1))
+        i = visits.index(selected)
+        for s in series:
+            if s["y"][i] is not None:
+                fig.add_trace(go.Scatter(
+                    x=[selected], y=[s["y"][i]], mode="markers",
+                    marker=dict(size=8, color=s["color"], line=dict(color="white", width=1.5)),
+                    selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)),
+                    hovertext=[s["hover"][i]], hovertemplate="%{hovertext}<extra></extra>",
+                ))
+
+    bottom_margin = BOTTOM_AXIS_SPACE if bottom else 4
+    if bottom:
+        for day_number, start, end in day_spans:
+            fig.add_annotation(
+                x=(start + end) / 2, y=0, xref="x", yref="paper", yanchor="top", yshift=-24, showarrow=False,
+                text=f"day {day_number}", font=dict(size=10, color=INK_SOFT),
+            )
+    if rate:
+        y_ticks = dict(tickvals=[0, 0.25, 0.5, 0.75, 1], tickformat=".0%")
+    else:
+        y_ticks = dict(nticks=4, rangemode="normal", ticksuffix=f" {units}", tickformat="~g")
     fig.update_layout(
-        height=METRIC_HEIGHT,
-        margin=dict(l=56, r=10, t=22, b=36),
-        showlegend=False,  # the key sits in each chart's title line, clear of the markers
+        height=PLOT_HEIGHT + MARGIN["t"] + bottom_margin,
+        margin=dict(**MARGIN, b=bottom_margin),
+        showlegend=False,
         plot_bgcolor="white", paper_bgcolor="white",
         hovermode="closest",
         hoverlabel=dict(bgcolor="white", font=dict(color=INK, size=12), bordercolor="#c4c8ce", align="left"),
         clickmode="event+select",
         dragmode=False,
         xaxis=dict(
-            title=dict(text="Visit (global index)", font=dict(size=11, color=INK_SOFT)),
-            range=[visits[0] - 0.7, visits[-1] + 0.7], dtick=5, showgrid=False, zeroline=False,
-            showline=True, linecolor="#c4c8ce", tickfont=dict(color=INK_SOFT, size=11),
+            range=[visits[0] - 0.8, visits[-1] + 0.8], dtick=5, tick0=0, showgrid=False, zeroline=False,
+            showline=bottom, linecolor="#c4c8ce", showticklabels=bottom, ticks="outside" if bottom else "",
+            ticklen=3, tickcolor="#c4c8ce", tickfont=dict(color=INK_SOFT, size=11), automargin=False,
+            title=dict(text="Visit (global index)" if bottom else "", font=dict(size=11, color=INK_SOFT), standoff=26),
         ),
         yaxis=dict(
-            title=dict(text=y_title, font=dict(size=11, color=INK_SOFT)), range=y_axis_range,
-            gridcolor="#eef0f2", zeroline=False, showline=False, tickfont=dict(color=INK_SOFT, size=11),
+            range=y_range, gridcolor=GRID, gridwidth=1, zeroline=False, showline=False,
+            tickfont=dict(color=INK_SOFT, size=11), automargin=False, **y_ticks,
         ),
     )
     return fig
@@ -926,43 +1001,38 @@ def render_metrics(run: Run, view: ViewConfig, run_dir: Path, visit_index: int) 
 
     visits = [s["visit_index"] for s in summaries]
     ks = sorted({int(k) for s in summaries for p in PHASES for k in s[p]["all_objects"]["hit_at_k"]})
-    day_starts, seen_days = [], set()
+    day_spans: list[tuple[int, int, int]] = []  # (day number, first visit, last visit)
     for s in summaries:
-        if s["day_id"] not in seen_days:
-            seen_days.add(s["day_id"])
-            day_starts.append((run.day_order.index(s["day_id"]) + 1, s["visit_index"]))
+        number = run.day_order.index(s["day_id"]) + 1
+        if day_spans and day_spans[-1][0] == number:
+            day_spans[-1] = (number, day_spans[-1][1], s["visit_index"])
+        else:
+            day_spans.append((number, s["visit_index"], s["visit_index"]))
+    where = {
+        s["visit_index"]: f"Visit {s['visit_index']} · day {run.day_order.index(s['day_id']) + 1}/"
+        f"{len(run.day_order)} ({s['day_id']})"
+        for s in summaries
+    }
     selected = visit_index if visit_index in visits else None
-
-    def where(s: dict) -> str:
-        day = s["day_id"]
-        return f"Visit {s['visit_index']} · day {run.day_order.index(day) + 1}/{len(run.day_order)} ({day})"
-
-    def fmt(value, digits=3, unit="") -> str:
-        return "undefined" if value is None else f"{value:.{digits}f}{unit}"
-
-    # ---- Header -------------------------------------------------------------- #
     defaults = benchmark_metric_defaults()
-    if defaults:
-        settings = (
-            f"Hit radius {defaults['hit_radius_m']:g} {view.units} · move threshold "
-            f"{defaults['move_threshold_m']:g} {view.units}: the benchmark's `summarize_visits` defaults. "
-            "The run export does not record them; values below are read as saved in `summaries.json`."
-        )
-    else:
-        settings = "Values are read as saved in `summaries.json`; the benchmark's thresholds could not be imported."
-    c_head, c_open = st.columns([6, 1.3], vertical_alignment="center")
-    with c_head:
-        sel_text = (
-            f"**Selected:** visit {visit_index}" if selected is not None
-            else f"**Selected:** visit {visit_index} (initialization, not scored, so not charted)"
-        )
+    model_label, model_source = run_model_label()
+    # One run per tab for now; more baselines become more entries here, each with the next palette color.
+    models = [(model_label, MODEL_PALETTE[0], summaries)]
+
+    # ---- Header ---------------------------------------------------------------- #
+    st.session_state.setdefault("metrics_phase", "prior")
+    c_sel, c_phase, c_open = st.columns([4.6, 1.6, 1.4], vertical_alignment="center")
+    with c_sel:
         st.markdown(
-            f"{sel_text} &nbsp;·&nbsp; click any point to select its visit  \n"
-            f"<span style='font-size:0.9rem'>{PHASE_KEY}</span> &nbsp;·&nbsp; "
-            f"<span style='color:{INK_SOFT}; font-size:0.85rem'>per-visit values, no smoothing · gaps = undefined · "
-            "posterior is scored only on objects not observed this visit</span>  \n"
-            f"<span style='color:{INK_SOFT}; font-size:0.8rem'>{settings}</span>",
+            (f"**Visit {visit_index}** selected" if selected is not None
+             else f"**Visit {visit_index}** is the initialization visit and is not scored")
+            + f" <span style='color:{INK_SOFT}'>· click a line to select a visit · per-visit values, unsmoothed</span>",
             unsafe_allow_html=True,
+        )
+    with c_phase:
+        phase = st.segmented_control(
+            "Phase", options=PHASES, required=True, format_func=str.capitalize, key="metrics_phase",
+            label_visibility="collapsed",
         )
     with c_open:
         st.button(
@@ -970,96 +1040,140 @@ def render_metrics(run: Run, view: ViewConfig, run_dir: Path, visit_index: int) 
             on_click=lambda: st.session_state.update(tab="Scene"),
         )
 
-    def chart(name: str, fig: go.Figure, series: list[dict], why: str = "") -> None:
-        missing = [s["name"] for s in series if all(v is None for v in s["y"])]
-        if missing:
-            st.caption(f"Undefined at every visit, so not drawn: {', '.join(missing)}{why}")
-        key = f"metric::{name}::{visit_index}"  # fresh widget per visit, so old clicks don't linger
+    radius = f"{defaults['hit_radius_m']:g} {view.units}" if defaults else "the benchmark's hit radius"
+    with st.expander("Metric definitions and thresholds"):
+        thresholds = (
+            f"- **Thresholds:** move threshold {defaults['move_threshold_m']:g} {view.units}, hit radius "
+            f"{radius}. These are the benchmark's `summarize_visits` defaults; the run export does not "
+            "record them, and `run_benchmark` never overrides the hit radius."
+            if defaults else "- **Thresholds:** the benchmark's defaults could not be imported."
+        )
+        st.markdown(
+            f"""{thresholds}
+- **Model:** {model_label}, {model_source}. Its lines are slate; teal and rust are reserved for added baselines.
+- **Movement detection:** an object *moved* if its true position is more than the move threshold from where it
+  was last seen before the visit; the model *predicts a move* if its top-1 candidate is that far from the
+  last-seen position. Precision = tp / (tp + fp), recall = tp / (tp + fn), F1 = 2tp / (2tp + fp + fn).
+- **Median top-1 XYZ error:** median distance from the top-ranked candidate to the true position, in {view.units}.
+- **Hit@K:** share of objects with any of the top K candidates within {radius} of the true position.
+- **Movers** are the objects that actually moved by the definition above.
+- **Prior** scores every object before the visit. **Posterior** scores only objects *not observed* this visit,
+  since an observed object can simply be copied.
+- **Undefined values** (an empty denominator, e.g. precision with no predicted moves) break the line and get a
+  muted tick under the chart; hover the tick for the reason. A value of 0 is drawn on the 0% gridline, as a line,
+  or as a small dot when both neighbouring visits are undefined.
+- Values are plotted exactly as saved in `summaries.json`, from `scene_bench/evaluation/metrics.py`."""
+        )
+
+    def chart(name: str, fig: go.Figure) -> None:
+        key = f"metric::{name}::{visit_index}::{phase}"  # fresh widget per visit, so old clicks don't linger
         st.plotly_chart(
             fig, key=key, on_select=partial(select_visit_from_chart, key), selection_mode="points",
             config={"displaylogo": False, "displayModeBar": False},
         )
 
-    # ---- 1. Movement detection ---------------------------------------------- #
-    metric_key = legend_key([(label, color, "thick" if width > 2 else "solid") for _, label, color, width in MOVEMENT_METRICS])
-    st.markdown(
-        f"**Movement detection** · predicted moves &nbsp;&nbsp;<span style='font-size:0.9rem'>{metric_key}</span>"
-        f"&nbsp;&nbsp;<span style='color:{INK_SOFT}; font-size:0.85rem'>(line style = phase)</span>",
-        unsafe_allow_html=True,
-    )
-    series = []
-    for phase in PHASES:
-        for metric, label, color, width in MOVEMENT_METRICS:
+    def title_row(title: str, legend: str, controls: int = 0):
+        cols = st.columns([5.2] + [1.25] * controls, vertical_alignment="bottom") if controls else [st.container()]
+        cols[0].markdown(f"**{title}** &nbsp;&nbsp; {legend}", unsafe_allow_html=True)
+        return cols[1:]
+
+    pct = lambda v: f"{v:.1%}"  # noqa: E731
+    noun = lambda subset: "movers" if subset == "movers" else "objects"  # noqa: E731
+
+    def location_reason(s: dict, subset: str) -> str:
+        return f"no {noun(subset)} scored" if s[phase][subset]["num_scored"] == 0 else "no saved errors"
+
+    # ---- 1. Movement detection --------------------------------------------------- #
+    movement_reason = {
+        "precision": lambda c: "no predicted moves",
+        "recall": lambda c: "no actual movers",
+        "f1": lambda c: "no predicted or actual moves",
+    }
+    series, legend = [], []
+    for label_model, color, model_summaries in models:
+        for metric, label, dash, width in MOVEMENT_METRICS:
+            ys = [s[phase]["movement"][metric] for s in model_summaries]
+            c = [s[phase]["movement"]["counts"] for s in model_summaries]
+            name = label if len(models) == 1 else f"{label_model} {label}"
             series.append(dict(
-                phase=phase, color=color, width=width, name=f"{label} · {PHASE_STYLE[phase]['label']}",
-                y=[s[phase]["movement"][metric] for s in summaries],
+                label=name, color=color, dash=dash, width=width, y=ys,
+                reasons=[movement_reason[metric](ci) for ci in c],
                 hover=[
-                    f"<b>{PHASE_STYLE[phase]['label']} · {label}</b><br>{where(s)}<br>"
-                    f"{label} = {fmt(s[phase]['movement'][metric])}<br>"
-                    f"tp {s[phase]['movement']['counts']['tp']} · fp {s[phase]['movement']['counts']['fp']} · "
-                    f"fn {s[phase]['movement']['counts']['fn']}"
-                    for s in summaries
+                    f"<b>{label_model} · {label}</b><br>{where[s['visit_index']]}<br>"
+                    f"{label} = {'undefined' if v is None else pct(v)}<br>tp {ci['tp']} · fp {ci['fp']} · fn {ci['fn']}"
+                    for s, v, ci in zip(model_summaries, ys, c)
                 ],
             ))
-    chart("movement", metric_figure(series, visits=visits, selected=selected, day_starts=day_starts,
-                                     y_title="Score", y_range=[0, 1]),
-          series, " (precision needs at least one predicted move: tp + fp > 0).")
+            absent = movement_reason[metric](None) if all(v is None for v in ys) else None
+            legend.append(dict(label=name, color=color, dash=dash, width=width, absent=absent))
+    title_row("Movement detection", legend_html(legend))
+    chart("movement", metric_figure(series, visits=visits, selected=selected, day_spans=day_spans, rate=True,
+                                    units=view.units, bottom=False, where=where))
 
-    # ---- 2. Location error ---------------------------------------------------- #
-    c_title, c_toggle = st.columns([5, 1.6], vertical_alignment="bottom")
-    with c_title:
-        st.markdown("**Location error** · median top-1 XYZ error")
-    with c_toggle:
-        err_subset = st.segmented_control(
-            "Objects", options=("all_objects", "movers"), default="all_objects", required=True, key="err_subset",
-            format_func=lambda o: "All objects" if o == "all_objects" else "Movers", label_visibility="collapsed",
-        )
-    series = [
-        dict(
-            phase=phase, color=SLATE, name=PHASE_STYLE[phase]["label"],
-            y=[s[phase][err_subset]["median_xyz_error"] for s in summaries],
+    # ---- 2. Location error ----------------------------------------------------------- #
+    def model_legend(series_list):
+        return legend_html([
+            dict(label=s["label"], color=s["color"], dash="solid", width=2.2,
+                 absent=s["reasons"][0] if all(v is None for v in s["y"]) else None)
+            for s in series_list
+        ])
+
+    st.session_state.setdefault("err_subset", "all_objects")
+    series = []
+    for label_model, color, model_summaries in models:
+        subset = st.session_state["err_subset"]
+        ys = [s[phase][subset]["median_xyz_error"] for s in model_summaries]
+        series.append(dict(
+            label=label_model, color=color, dash="solid", width=2.2, y=ys,
+            reasons=[location_reason(s, subset) for s in model_summaries],
             hover=[
-                f"<b>{PHASE_STYLE[phase]['label']} · median top-1 error</b><br>{where(s)}<br>"
-                f"{fmt(s[phase][err_subset]['median_xyz_error'], 2, ' ' + view.units)}<br>"
-                f"{s[phase][err_subset]['num_scored']} {'movers' if err_subset == 'movers' else 'objects'} scored"
-                for s in summaries
+                f"<b>{label_model} · median top-1 error</b><br>{where[s['visit_index']]}<br>"
+                f"{'undefined' if v is None else f'{v:.2f} {view.units}'}<br>"
+                f"{s[phase][subset]['num_scored']} {noun(subset)} scored"
+                for s, v in zip(model_summaries, ys)
             ],
+        ))
+    (c_err,) = title_row(f"Median top-1 XYZ error ({view.units})", model_legend(series), controls=1)
+    with c_err:
+        st.segmented_control(
+            "Objects", options=("all_objects", "movers"), required=True, key="err_subset",
+            format_func=lambda o: "All" if o == "all_objects" else "Movers", label_visibility="collapsed",
         )
-        for phase in PHASES
-    ]
-    chart("error", metric_figure(series, visits=visits, selected=selected, day_starts=day_starts,
-                                  y_title=f"Median error ({view.units})"), series)
+    chart("error", metric_figure(series, visits=visits, selected=selected, day_spans=day_spans, rate=False,
+                                 units=view.units, bottom=False, where=where))
 
-    # ---- 3. Hit@K -------------------------------------------------------------- #
-    c_title, c_k, c_toggle = st.columns([3.9, 1.1, 1.6], vertical_alignment="bottom")
-    radius = f"{defaults['hit_radius_m']:g} {view.units}" if defaults else "the benchmark's hit radius"
-    with c_title:
-        st.markdown(f"**Hit@K** · share of objects with a candidate within {radius} among the top K")
+    # ---- 3. Hit@K ------------------------------------------------------------------------ #
+    st.session_state.setdefault("hit_subset", "all_objects")
+    st.session_state.setdefault("hit_k", ks[0])
+    if st.session_state["hit_k"] not in ks:
+        st.session_state["hit_k"] = ks[0]
+    k, subset = st.session_state["hit_k"], st.session_state["hit_subset"]
+    series = []
+    for label_model, color, model_summaries in models:
+        ys = [s[phase][subset]["hit_at_k"].get(str(k)) for s in model_summaries]
+        series.append(dict(
+            label=label_model, color=color, dash="solid", width=2.2, y=ys,
+            reasons=[f"no {noun(subset)} scored" for _ in model_summaries],
+            hover=[
+                f"<b>{label_model} · Hit@{k}</b><br>{where[s['visit_index']]}<br>"
+                f"Hit@{k} = {'undefined' if v is None else pct(v)}<br>"
+                f"{s[phase][subset]['num_scored']} {noun(subset)} scored"
+                for s, v in zip(model_summaries, ys)
+            ],
+        ))
+    c_k, c_hit = title_row(f"Hit@{k} within {radius}", model_legend(series), controls=2)
     with c_k:
-        k = st.segmented_control(
-            "K", options=ks, default=ks[0], required=True, key="hit_k", format_func=lambda v: f"K={v}",
+        st.segmented_control(
+            "K", options=ks, required=True, key="hit_k", format_func=lambda v: f"K={v}",
             label_visibility="collapsed",
         )
-    with c_toggle:
-        hit_subset = st.segmented_control(
-            "Objects", options=("all_objects", "movers"), default="all_objects", required=True, key="hit_subset",
-            format_func=lambda o: "All objects" if o == "all_objects" else "Movers", label_visibility="collapsed",
+    with c_hit:
+        st.segmented_control(
+            "Objects", options=("all_objects", "movers"), required=True, key="hit_subset",
+            format_func=lambda o: "All" if o == "all_objects" else "Movers", label_visibility="collapsed",
         )
-    series = [
-        dict(
-            phase=phase, color=SLATE, name=PHASE_STYLE[phase]["label"],
-            y=[s[phase][hit_subset]["hit_at_k"].get(str(k)) for s in summaries],
-            hover=[
-                f"<b>{PHASE_STYLE[phase]['label']} · Hit@{k}</b><br>{where(s)}<br>"
-                f"Hit@{k} = {fmt(s[phase][hit_subset]['hit_at_k'].get(str(k)))}<br>"
-                f"{s[phase][hit_subset]['num_scored']} {'movers' if hit_subset == 'movers' else 'objects'} scored"
-                for s in summaries
-            ],
-        )
-        for phase in PHASES
-    ]
-    chart("hit", metric_figure(series, visits=visits, selected=selected, day_starts=day_starts,
-                                y_title=f"Hit@{k}", y_range=[0, 1]), series)
+    chart("hit", metric_figure(series, visits=visits, selected=selected, day_spans=day_spans, rate=True,
+                               units=view.units, bottom=True, where=where))
 
 
 # --------------------------------------------------------------------------- #
