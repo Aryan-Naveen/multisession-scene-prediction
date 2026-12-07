@@ -1,0 +1,18 @@
+{
+  "name": "HOMER+ Household B (X/Z)",
+  "coordinate_indices": [0, 2],
+  "axis_labels": ["X", "Z"],
+  "units": "m",
+  "show_grid": false,
+  "reverse_vertical_axis": false,
+  "miss_threshold": 1.0,
+  "scene_geometry": "../assets/homer_env0_scene.json",
+  "focus_objects": {
+    "1034": "chess",
+    "1162": "pen",
+    "1059": "board",
+    "1026": "bowl",
+    "1116": "fork",
+    "1176": "remote"
+  }
+}

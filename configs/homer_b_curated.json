@@ -1,0 +1,47 @@
+{
+  "name": "homer_b_curated",
+  "dataset": "homer-plus",
+  "household": "B",
+  "split": "test",
+  "focus_objects": {
+    "1034": "chessboard",
+    "1162": "pen",
+    "1059": "cutting board",
+    "1026": "bowl",
+    "1116": "fork",
+    "1176": "remote control"
+  },
+  "home_time": "06:00",
+  "init_time": "06:00",
+  "earliest_start": "06:30",
+  "latest_start": "22:30",
+  "candidate_step_minutes": 5,
+  "stability_window_minutes": 15,
+  "xyz_tolerance": 0.05,
+  "target_scored_visits": 40,
+  "bucket_targets": {"0": 10, "1": 6, "2+": 24},
+  "min_gap_minutes": 90,
+  "preferred_gap_minutes": 120,
+  "seed": 0,
+  "search_iterations": 30000,
+  "route_seed": 0,
+  "patches": {
+    "desk": {"label": "Desk", "min_xyz": [1.3, 0.5, -11.0], "max_xyz": [2.5, 1.5, -9.3]},
+    "filing_cabinet": {"label": "Filing cabinet", "min_xyz": [1.1, 0.2, -6.4], "max_xyz": [2.1, 1.4, -5.4]},
+    "office_bookshelf": {"label": "Office bookshelf", "min_xyz": [2.1, 1.0, -5.0], "max_xyz": [3.3, 2.4, -4.0]},
+    "tv_stand": {"label": "TV stand", "min_xyz": [5.6, 0.0, -9.0], "max_xyz": [7.0, 1.2, -7.9]},
+    "sofa": {"label": "Sofa", "min_xyz": [5.3, 0.0, -7.3], "max_xyz": [6.8, 1.2, -6.2]},
+    "kitchen_counter": {"label": "Kitchen counter", "min_xyz": [-3.0, 0.5, -2.7], "max_xyz": [0.0, 1.5, -1.7]},
+    "cupboard": {"label": "Cupboard", "min_xyz": [-1.0, 1.6, -2.5], "max_xyz": [0.2, 2.6, -1.5]},
+    "kitchen_table": {"label": "Kitchen table", "min_xyz": [-2.0, 0.5, -6.0], "max_xyz": [-0.3, 1.5, -4.9]},
+    "dining_bookshelf": {"label": "Dining bookshelf", "min_xyz": [-4.2, 1.2, -8.0], "max_xyz": [-3.0, 2.6, -7.0]}
+  },
+  "routes": {
+    "desk_and_counter": ["desk", "kitchen_counter"],
+    "kitchen_sweep": ["kitchen_counter", "cupboard"],
+    "dining_table": ["kitchen_table", "dining_bookshelf"],
+    "office_corner": ["desk", "filing_cabinet"],
+    "living_area": ["tv_stand", "sofa", "office_bookshelf"],
+    "table_and_sofa": ["kitchen_table", "sofa"]
+  }
+}

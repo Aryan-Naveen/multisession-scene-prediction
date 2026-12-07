@@ -1,14 +1,14 @@
-"""Whole-scene viewer for a saved benchmark run.
+"""Scene viewer for a saved benchmark run.
 
 Launch:
     uv run --extra viz streamlit run viewer/app.py -- \
-        --run-dir runs/a-test-42 \
-        --view-config viewer/configs/homer_plus.json
+        --run-dir runs/b-test-curated \
+        --view-config viewer/configs/homer_plus_household_b.json
 
-The left map shows every object's top-ranked prediction and the right map the
-actual scene (filled = observed this visit, hollow = hidden). Both maps share
-the same fixed bounds and, when the view config provides it, the same house
-geometry (room outlines, furniture footprints, optional floor-plan image).
+Two equal maps, Predicted and Actual, share fixed extents and the same house layout.
+Searched patches (or, for older runs, inspected rooms) get the one accent color. An
+object inspector below the maps explains a single selected object. Curated runs add
+``schedule.json`` with ground-truth diagnostics; older runs open without it.
 """
 
 from __future__ import annotations
@@ -28,26 +28,23 @@ import streamlit as st
 
 LAUNCH_EXAMPLE = (
     "uv run --extra viz streamlit run viewer/app.py -- \\\n"
-    "    --run-dir runs/a-test-42 \\\n"
-    "    --view-config viewer/configs/homer_plus.json"
+    "    --run-dir runs/b-test-curated \\\n"
+    "    --view-config viewer/configs/homer_plus_household_b.json"
 )
 SPRITE_DIR = Path(__file__).parent / "assets" / "sprites"
 SPRITE_KINDS = ("couch", "bed", "table", "counter")
-MAP_HEIGHT = 660
+MAP_HEIGHT = 600
 PHASES = ("prior", "posterior")
-NONE_LABEL = "— none —"
+PHASE_LABELS = {"prior": "Before looking", "posterior": "After looking"}
 
-# Color encodes state, not identity: 76 objects cannot each get a readable hue.
-# Identity lives in hover, the inspector and prediction→truth links.
 INK = "#1f2328"
-INK_SOFT = "#6b7280"
-SLATE = "#5b6675"  # default object
-MUTED = "#b9bfc7"  # everything else while something is highlighted
-ACCENT = "#d9480f"  # highlighted objects (miss chip, inspected object)
-ROOM_FILL = "rgba(120,130,145,0.035)"
-ROOM_FILL_INSPECTED = "rgba(37,125,224,0.10)"
-ROOM_LINE = "rgba(110,118,130,0.55)"
-ROOM_LINE_INSPECTED = "rgba(37,125,224,0.55)"
+INK_SOFT = "#5f6773"
+OBJECT = "#2f3742"  # focus objects (or every object without a focus list)
+OTHER = "#b3bac3"  # non-focus objects under "Show all objects"
+ACCENT = "#d9480f"  # searched patches / inspected rooms: the only accent on the maps
+ROOM_LINE = "rgba(110,118,130,0.45)"
+ROOM_FILL = "rgba(120,130,145,0.03)"
+FURNITURE_OPACITY = 0.45
 
 
 def tint(hex_color: str, alpha: float) -> str:
@@ -73,10 +70,7 @@ def parse_args() -> argparse.Namespace:
     args, _ = parser.parse_known_args(sys.argv[1:])
     missing = [flag for flag, value in (("--run-dir", args.run_dir), ("--view-config", args.view_config)) if not value]
     if missing:
-        fail(
-            f"Missing required argument(s): {', '.join(missing)}. "
-            "Pass them after `--` on the streamlit command line."
-        )
+        fail(f"Missing required argument(s): {', '.join(missing)}. Pass them after `--` on the streamlit command line.")
     return args
 
 
@@ -91,8 +85,8 @@ class Room:
 class Furniture:
     kind: str
     label: str
-    center: tuple[float, float]  # map coordinates
-    size: tuple[float, float]  # map units
+    center: tuple[float, float]
+    size: tuple[float, float]
     rotation: int  # degrees clockwise applied to the sprite (back starts at the top edge)
 
 
@@ -113,6 +107,7 @@ class ViewConfig:
     grid_step: float
     reverse_vertical_axis: bool
     miss_threshold: float | None
+    focus: dict[str, str] = field(default_factory=dict)  # object id -> short label, in display order
     rooms: tuple[Room, ...] = ()
     furniture: tuple[Furniture, ...] = ()
     floor_plan: FloorPlan | None = None
@@ -191,15 +186,11 @@ def load_scene_geometry(path: Path, indices, reverse_vertical, problems: list[st
             continue
         side = sprite_side(back, indices, reverse_vertical) if back else None
         c, s = item["center"], item["size"]
-        furniture.append(
-            Furniture(
-                kind=kind,
-                label=item.get("label", kind),
-                center=(float(c[h]), float(c[v])),
-                size=(float(s[h]), float(s[v])),
-                rotation={None: 0, "top": 0, "right": 90, "bottom": 180, "left": 270}[side],
-            )
-        )
+        furniture.append(Furniture(
+            kind=kind, label=item.get("label", kind),
+            center=(float(c[h]), float(c[v])), size=(float(s[h]), float(s[v])),
+            rotation={None: 0, "top": 0, "right": 90, "bottom": 180, "left": 270}[side],
+        ))
     return tuple(rooms), tuple(furniture)
 
 
@@ -229,6 +220,10 @@ def load_view_config(path: Path) -> ViewConfig:
     miss_threshold = raw.get("miss_threshold")
     if miss_threshold is not None and not (is_number(miss_threshold) and miss_threshold > 0):
         problems.append("`miss_threshold` must be a positive number in the config's `units`")
+    focus = raw.get("focus_objects", {})
+    if not (isinstance(focus, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in focus.items())):
+        problems.append('`focus_objects` must map object ids to short labels, e.g. {"1026": "bowl"}')
+        focus = {}
     if problems:
         fail(f"Invalid view config `{path}`:\n\n" + "\n".join(f"- {p}" for p in problems))
 
@@ -266,6 +261,7 @@ def load_view_config(path: Path) -> ViewConfig:
         grid_step=float(grid_step),
         reverse_vertical_axis=reverse,
         miss_threshold=float(miss_threshold) if miss_threshold is not None else None,
+        focus=dict(focus),
         rooms=rooms,
         furniture=furniture,
         floor_plan=floor_plan,
@@ -282,6 +278,21 @@ def load_run(run_dir: str) -> tuple[list[dict], list[dict]]:
             raise FileNotFoundError(str(path))
         loaded.append(json.loads(path.read_text()))
     return loaded[0], loaded[1]
+
+
+@st.cache_data(show_spinner=False)
+def load_schedule(run_dir: str) -> dict | None:
+    """Curated-run metadata (`schedule.json`), or None for runs without it."""
+    path = Path(run_dir) / "schedule.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("visits"), list) or "summary" not in data:
+        return None
+    return data
 
 
 @st.cache_data
@@ -306,14 +317,15 @@ def object_sort_key(object_id: str):
 class Run:
     visits: dict[int, dict]  # visit_index -> visit record
     rows: dict[tuple[int, str], dict[str, dict]]  # (visit_index, phase) -> object_id -> row
-    labels: dict[str, str]  # object_id -> label
+    labels: dict[str, str]  # object_id -> dataset label
     day_order: list[str]
-    scored_visits: list[int] = field(default_factory=list)
+    scored_visits: list[int]
+    schedule: dict | None  # schedule.json, curated runs only
+    has_patches: bool  # the export records searched patches
 
 
-def build_run(visit_records: list[dict], evaluation_rows: list[dict]) -> Run:
+def build_run(visit_records: list[dict], evaluation_rows: list[dict], schedule: dict | None) -> Run:
     visits = {record["before"]["visit_index"]: record for record in visit_records}
-
     rows: dict[tuple[int, str], dict[str, dict]] = defaultdict(dict)
     for row in evaluation_rows:
         rows[(row["visit_index"], row["phase"])][row["object_id"]] = row
@@ -333,21 +345,30 @@ def build_run(visit_records: list[dict], evaluation_rows: list[dict]) -> Run:
             day_order.append(day_id)
 
     scored = sorted({visit for visit, _ in rows if visit in visits})
-    return Run(visits=visits, rows=dict(rows), labels=labels, day_order=day_order, scored_visits=scored)
+    has_patches = any("inspected_patches" in r["observation"] for r in visit_records)
+    return Run(visits, dict(rows), labels, day_order, scored, schedule, has_patches)
 
 
 def project(xyz, view: ViewConfig) -> tuple[float, float]:
     return float(xyz[view.indices[0]]), float(xyz[view.indices[1]])
 
 
+def patch_rect(patch: dict, view: ViewConfig) -> tuple[float, float, float, float]:
+    (x0, y0), (x1, y1) = project(patch["min_xyz"], view), project(patch["max_xyz"], view)
+    return min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+
+
 def axis_bounds(visit_records: list[dict], evaluation_rows: list[dict], view: ViewConfig):
-    """Fixed bounds covering every position and the house geometry, shared by both maps."""
+    """Fixed bounds covering every position, patch and the house geometry, shared by both maps."""
     points = []
     for row in evaluation_rows:
         points.append(project(row["true_xyz"], view))
         points.extend(project(c["xyz"], view) for c in row["predicted_locations"])
     for record in visit_records:
         points.extend(project(o["position_xyz"], view) for o in record["observation"]["observed_objects"])
+        for patch in record["observation"].get("inspected_patches", []):
+            x0, x1, y0, y1 = patch_rect(patch, view)
+            points += [(x0, y0), (x1, y1)]
     for room in view.rooms:
         points.extend(room.polygon)
     for item in view.furniture:
@@ -364,8 +385,7 @@ def axis_bounds(visit_records: list[dict], evaluation_rows: list[dict], view: Vi
         lo = min(p[axis] for p in points)
         hi = max(p[axis] for p in points)
         if view.show_grid:
-            # Cells are centred on multiples of grid_step; extend to the outer cell edges.
-            step = view.grid_step
+            step = view.grid_step  # cells are centred on multiples of grid_step
             lo = math.floor(lo / step) * step - step / 2
             hi = math.ceil(hi / step) * step + step / 2
         else:
@@ -385,21 +405,11 @@ def fmt_clock(minutes: float) -> str:
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
-def fmt_conf(value) -> str:
-    return "n/a" if value is None else f"{value:.2f}"
-
-
 def fmt_error(value, units: str) -> str:
     return "n/a" if value is None else f"{value:.2f} {units}"
 
 
-def display_name(run: Run, object_id: str) -> str:
-    return f"{run.labels.get(object_id, '?')} #{object_id}"
-
-
-def fmt_since(minutes: float | None) -> str:
-    if minutes is None:
-        return "never seen"
+def fmt_since(minutes: float) -> str:
     total = max(int(round(minutes)), 0)
     if total < 60:
         return f"{total}m"
@@ -410,89 +420,107 @@ def fmt_since(minutes: float | None) -> str:
     return f"{days}d {hours}h"
 
 
+def object_name(run: Run, view: ViewConfig, object_id: str) -> str:
+    if object_id in view.focus:
+        return view.focus[object_id]
+    return f"{run.labels.get(object_id, '?').replace('_', ' ')} #{object_id}"
+
+
+def join_names(names: list[str]) -> str:
+    if len(names) <= 1:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def decap(text: str) -> str:
+    """'Kitchen counter' -> 'kitchen counter', but leave acronyms such as 'TV stand' alone."""
+    return text[:1].lower() + text[1:] if text[:2] != text[:2].upper() else text
+
+
+def coverage_summary(run: Run, view: ViewConfig, visit_index: int) -> str:
+    """One short line, e.g. "Desk and kitchen counter searched · 2 of 6 objects seen"."""
+    observation = run.visits[visit_index]["observation"]
+    patches = [p.get("label", p["id"]) for p in observation.get("inspected_patches", [])]
+    room_label = {room.id: room.label for room in view.rooms}
+    rooms = [room_label.get(r, r.replace("_", " ")) for r in observation["inspected_room_ids"]]
+    if visit_index not in run.scored_visits:
+        where = "Full map"
+    else:
+        names = patches + rooms
+        names = [n[:1].upper() + n[1:] for n in names[:1]] + [decap(n) for n in names[1:]]
+        where = f"{join_names(names)} searched" if names else "Nothing searched"
+    seen_ids = {o["id"] for o in observation["observed_objects"]}
+    rows = run.rows.get((visit_index, "prior"))
+    present = set(rows) if rows else seen_ids
+    universe = [o for o in view.focus if o in present] if view.focus else sorted(present)
+    seen = sum(1 for o in universe if o in seen_ids)
+    return f"{where} · {seen} of {len(universe)} objects seen"
+
+
 # --------------------------------------------------------------------------- #
-# Room labels
+# Visit groups (jump shortcuts)
 # --------------------------------------------------------------------------- #
 
-LABEL_CHAR_PX = 6.3  # approximate width of one 11px label character
-LABEL_HEIGHT_PX = 16
-NOMINAL_PLOT_PX = 700  # rough plot width, used to convert label size to map units
+GROUP_SHORTCUTS = (
+    ("settled", "Settled"),
+    ("mixed", "Seen + hidden"),
+    ("all_missed", "All missed"),
+)
 
 
-def room_label_text(room: Room, inspected: bool) -> str:
-    return room.label + (" · <b>inspected</b>" if inspected else "")
+def visit_groups(run: Run, view: ViewConfig, move_threshold: float) -> tuple[dict[int, str], str]:
+    """visit_index -> group, and where the groups come from.
 
-
-def place_room_labels(view: ViewConfig, density_points: list[tuple[float, float]], x_range) -> dict[str, dict]:
-    """Put each room label in the inside corner with the fewest markers under it.
-
-    Density comes from every true and top-1 position in the run, so labels stay put while
-    scrubbing and sit in the same place on both maps.
+    Curated runs use the saved diagnostics (focus objects away from home). Older runs fall
+    back to changes since last seen: tracked objects (the focus list, else every object)
+    whose true position is more than the move threshold from where they were last seen.
     """
-    units_per_px = (x_range[1] - x_range[0]) / NOMINAL_PLOT_PX
-    placements = {}
-    for room in view.rooms:
-        xs = [p[0] for p in room.polygon]
-        ys = [p[1] for p in room.polygon]
-        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
-        # Size for the longer, inspected variant so the label never outgrows its slot.
-        chars = len(room.label) + len(" · inspected")
-        w = chars * LABEL_CHAR_PX * units_per_px
-        h = LABEL_HEIGHT_PX * units_per_px
-        visual_top, visual_bottom = (y0, y1) if view.reverse_vertical_axis else (y1, y0)
-        step = -1 if not view.reverse_vertical_axis else 1  # direction from the top edge into the room
-        corners = []
-        for vert, y_edge in (("top", visual_top), ("bottom", visual_bottom)):
-            inward = step if vert == "top" else -step
-            ylo, yhi = sorted((y_edge, y_edge + inward * h))
-            for horiz in ("left", "right"):
-                xlo, xhi = (x0, x0 + w) if horiz == "left" else (x1 - w, x1)
-                count = sum(1 for px, py in density_points if xlo <= px <= xhi and ylo <= py <= yhi)
-                corners.append((count, vert, horiz, y_edge))
-        count, vert, horiz, y_edge = min(corners, key=lambda c: c[0])  # stable: ties keep top-left
-        placements[room.id] = dict(
-            x=x0 if horiz == "left" else x1, y=y_edge,
-            xanchor=horiz, yanchor=vert,
-            xshift=4 if horiz == "left" else -4, yshift=-3 if vert == "top" else 3,
-        )
-    return placements
+    if run.schedule is not None:
+        groups = {v["visit_index"]: v["group"] for v in run.schedule["visits"] if "group" in v}
+        return groups, "focus objects away from their 06:00 placement (saved in `schedule.json`)"
+    groups = {}
+    for visit in run.scored_visits:
+        rows = run.rows.get((visit, "prior"), {})
+        last_seen = run.visits[visit]["before"]["last_seen"]
+        tracked = [o for o in (view.focus or rows) if o in rows and o in last_seen]
+        changed = [o for o in tracked
+                   if math.dist(last_seen[o]["object"]["position_xyz"], rows[o]["true_xyz"]) > move_threshold]
+        seen = sum(1 for o in changed if rows[o]["observed_this_visit"])
+        hidden = len(changed) - seen
+        groups[visit] = ("settled" if not changed else "all_seen" if not hidden
+                         else "mixed" if seen else "all_missed")
+    subject = "focus objects" if view.focus else "objects"
+    return groups, f"{subject} moved more than {move_threshold:g} {view.units} since last seen"
 
 
-def run_density(evaluation_rows: list[dict], view: ViewConfig) -> list[tuple[float, float]]:
-    """Every true and top-1 position in the run (deduplicated), for label placement."""
-    points = set()
-    for row in evaluation_rows:
-        points.add(tuple(round(v, 2) for v in project(row["true_xyz"], view)))
-        if row["predicted_locations"]:
-            points.add(tuple(round(v, 2) for v in project(row["predicted_locations"][0]["xyz"], view)))
-    return sorted(points)
+def jump_to(visit: int) -> None:
+    st.session_state["visit"] = visit
 
 
 # --------------------------------------------------------------------------- #
-# Figures
+# Maps
 # --------------------------------------------------------------------------- #
 
 
 @dataclass
 class MapState:
-    """Everything both maps need for one visit/phase after filtering."""
+    """Everything both maps draw for one visit, shared by both maps."""
 
-    rows: dict[str, dict]
-    shown: list[str]
-    highlighted: set[str]
-    focus: str | None
+    truth: dict[str, tuple[float, float]]  # object -> actual map position
+    observed: dict[str, bool]
+    shown: list[str]  # objects drawn, focus objects first
+    labelled: set[str]  # objects drawn with a text label
+    selected: str | None
     inspected_rooms: set[str]
-    all_links: bool
-    fallback_observed: list[dict]
-    room_labels: dict[str, dict]
+    patches: list[dict]
 
 
-def base_figure(title: str, view: ViewConfig, x_range, y_range, state: MapState) -> go.Figure:
+def base_figure(title: str, view: ViewConfig, x_range, y_range, state: MapState, room_labels) -> go.Figure:
     fig = go.Figure()
     y_lo, y_hi = y_range
     axis_common = dict(
         zeroline=False, showline=True, linecolor="#c4c8ce", mirror=True, constrain="domain",
-        tickfont=dict(color=INK_SOFT, size=11), title_font=dict(color=INK_SOFT, size=12),
+        tickfont=dict(color=INK_SOFT, size=12), title_font=dict(color=INK_SOFT, size=12),
     )
     if view.show_grid:
         grid = dict(
@@ -502,14 +530,14 @@ def base_figure(title: str, view: ViewConfig, x_range, y_range, state: MapState)
     else:
         grid = dict(showgrid=not view.has_geometry, gridcolor="#f0f1f3")
     fig.update_layout(
-        title=dict(text=title, x=0.01, font=dict(size=14, color=INK)),
+        title=dict(text=f"<b>{title}</b>", x=0.01, font=dict(size=15, color=INK)),
         height=MAP_HEIGHT,
-        margin=dict(l=56, r=10, t=36, b=46),
+        margin=dict(l=56, r=10, t=38, b=46),
         showlegend=False,
         hovermode="closest",
         hoverlabel=dict(bgcolor="white", font=dict(color=INK, size=12), bordercolor="#c4c8ce", align="left"),
         plot_bgcolor="white",
-        paper_bgcolor="white",  # a light card in light and dark Streamlit themes
+        paper_bgcolor="white",
         xaxis=dict(title=f"{view.axis_labels[0]} ({view.units})", range=list(x_range), **axis_common, **grid),
         yaxis=dict(
             title=f"{view.axis_labels[1]} ({view.units})",
@@ -517,13 +545,15 @@ def base_figure(title: str, view: ViewConfig, x_range, y_range, state: MapState)
             scaleanchor="x", scaleratio=1, **axis_common, **grid,
         ),
         uirevision="map",  # keep zoom/pan while scrubbing
+        clickmode="event+select",
+        dragmode="pan",
     )
-    add_house(fig, view, state.inspected_rooms, state.room_labels)
+    add_house(fig, view, state, room_labels)
     return fig
 
 
-def add_house(fig: go.Figure, view: ViewConfig, inspected_rooms: set[str], room_labels: dict[str, dict]) -> None:
-    """Identical layout on both maps: floor plan, room outlines, furniture sprites."""
+def add_house(fig: go.Figure, view: ViewConfig, state: MapState, room_labels: dict[str, dict]) -> None:
+    """Identical layout on both maps: floor plan, muted furniture, room outlines, searched areas."""
     images = []
     if view.floor_plan:
         x0, x1, y0, y1 = view.floor_plan.extent
@@ -536,29 +566,33 @@ def add_house(fig: go.Figure, view: ViewConfig, inspected_rooms: set[str], room_
         images.append(dict(
             source=sprite_uri(item.kind, item.rotation), xref="x", yref="y",
             x=item.center[0], y=item.center[1], sizex=item.size[0], sizey=item.size[1],
-            xanchor="center", yanchor="middle", sizing="stretch", layer="below", opacity=0.95,
+            xanchor="center", yanchor="middle", sizing="stretch", layer="below", opacity=FURNITURE_OPACITY,
         ))
     if images:
         fig.update_layout(images=images)
 
     for room in view.rooms:
-        inspected = room.id in inspected_rooms
+        inspected = room.id in state.inspected_rooms
         path = "M " + " L ".join(f"{x},{y}" for x, y in room.polygon) + " Z"
         fig.add_shape(
             type="path", path=path, layer="below",
-            fillcolor=ROOM_FILL_INSPECTED if inspected else ROOM_FILL,
-            # Thin dotted outlines; solid walls only come from a registered floor plan.
-            line=dict(color=ROOM_LINE_INSPECTED if inspected else ROOM_LINE, width=1, dash="dot"),
+            fillcolor=tint(ACCENT, 0.08) if inspected else ROOM_FILL,
+            line=dict(color=tint(ACCENT, 0.6) if inspected else ROOM_LINE, width=1, dash="dot"),
         )
         fig.add_annotation(
-            **room_labels[room.id], xref="x", yref="y", text=room_label_text(room, inspected), showarrow=False,
-            font=dict(size=11, color="#2f6fbf" if inspected else INK_SOFT),
+            **room_labels[room.id], xref="x", yref="y", text=room.label, showarrow=False,
+            font=dict(size=11, color=ACCENT if inspected else INK_SOFT),
         )
-    if view.rooms or view.furniture:
+    for patch in state.patches:
+        x0, x1, y0, y1 = patch_rect(patch, view)
+        fig.add_shape(
+            type="rect", x0=x0, x1=x1, y0=y0, y1=y1, layer="below",
+            fillcolor=tint(ACCENT, 0.14), line=dict(color=ACCENT, width=1.5),
+        )
         fig.add_annotation(
-            text="Room outlines and furniture footprints are schematic (bounding boxes)",
-            xref="paper", yref="paper", x=0.005, y=0.005, xanchor="left", yanchor="bottom",
-            showarrow=False, font=dict(size=10, color=INK_SOFT), bgcolor="rgba(255,255,255,0.8)",
+            x=x0, y=y1 if not view.reverse_vertical_axis else y0, xref="x", yref="y",
+            text=patch.get("label", patch["id"]), showarrow=False, xanchor="left", yanchor="bottom",
+            font=dict(size=10, color=ACCENT), yshift=1,
         )
 
 
@@ -569,245 +603,284 @@ def empty_message(fig: go.Figure, text: str) -> None:
     )
 
 
-def add_links(fig: go.Figure, state: MapState, view: ViewConfig) -> dict:
-    """Predicted map only: top-1 prediction → true position, ending in a hollow marker.
-
-    Highlighted objects get accent links; with "Links for all shown" every other object gets a
-    faint grey one. When one object is in focus, the other highlighted links step back.
-    """
-    styles = {
-        "faint": dict(color="rgba(91,102,117,0.35)", width=1, dash="dot"),
-        "hot": dict(color=tint(ACCENT, 0.45 if state.focus else 1.0), width=1.6),
-        "focus": dict(color=ACCENT, width=2.8),
-    }
-    lines = {k: ([], []) for k in styles}
-    ends = {k: ([], [], []) for k in ("hot", "focus")}
-    for object_id in state.shown:
-        row = state.rows[object_id]
-        kind = "focus" if object_id == state.focus else ("hot" if object_id in state.highlighted else "faint")
-        if not row["predicted_locations"] or (kind == "faint" and not state.all_links):
-            continue
-        px, py = project(row["predicted_locations"][0]["xyz"], view)
-        tx, ty = project(row["true_xyz"], view)
-        xs, ys = lines[kind]
-        xs += [px, tx, None]
-        ys += [py, ty, None]
-        if kind in ends:
-            ends[kind][0].append(tx)
-            ends[kind][1].append(ty)
-            ends[kind][2].append(object_id)
-    for kind in ("faint", "hot", "focus"):
-        xs, ys = lines[kind]
-        if xs:
-            fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", hoverinfo="skip", line=styles[kind]))
-    return ends
+LABEL_POSITIONS = ("top center", "bottom center", "middle right", "middle left")
 
 
-def add_link_ends(fig: go.Figure, run: Run, view: ViewConfig, state: MapState, ends) -> None:
-    """Hollow endpoints at the true positions of linked objects (drawn above the glyphs)."""
-    for kind, size, width in (("hot", 10, 2), ("focus", 13, 2.6)):
-        xs, ys, ids = ends[kind]
-        if not xs:
-            continue
+def label_positions(points: dict[str, tuple[float, float]], order: list[str], span: float) -> dict[str, str]:
+    """Greedy text placement so labels of nearby markers do not sit on top of each other."""
+    offset = 0.022 * span
+    shift = {"top center": (0, 1), "bottom center": (0, -1), "middle right": (2.2, 0), "middle left": (-2.2, 0)}
+    placed: list[tuple[float, float]] = []
+    result = {}
+    for object_id in order:
+        x, y = points[object_id]
+        best, best_clearance = LABEL_POSITIONS[0], -1.0
+        for position in LABEL_POSITIONS:
+            dx, dy = shift[position]
+            anchor = (x + dx * offset, y + dy * offset)
+            clearance = min((math.dist(anchor, p) for p in placed), default=math.inf)
+            if clearance > 2.5 * offset:
+                best = position
+                break
+            if clearance > best_clearance:
+                best, best_clearance = position, clearance
+        dx, dy = shift[best]
+        placed.append((x + dx * offset, y + dy * offset))
+        result[object_id] = best
+    return result
+
+
+def add_objects(fig, run: Run, view: ViewConfig, state: MapState, points: dict[str, tuple[float, float]],
+                symbols: dict[str, str], hover: dict[str, str], span: float) -> None:
+    """Muted other objects, then labelled tracked objects, then the selection ring on top."""
+    others = [o for o in state.shown if o in points and o not in state.labelled and o not in view.focus]
+    tracked = [o for o in state.shown if o in points and o not in others]
+    if others:
         fig.add_trace(go.Scatter(
-            x=xs, y=ys, mode="markers",
-            marker=dict(
-                symbol="circle", size=size, color="white",
-                line=dict(color=tint(ACCENT, 0.6) if kind == "hot" and state.focus else ACCENT, width=width),
-            ),
-            hovertext=[
-                f"<b>{display_name(run, o)}</b><br>Actual position · top-1 error "
-                f"{fmt_error(state.rows[o]['pred_xyz_error'], view.units)}"
-                for o in ids
-            ],
-            hovertemplate="%{hovertext}<extra></extra>",
+            x=[points[o][0] for o in others], y=[points[o][1] for o in others], mode="markers",
+            marker=dict(size=6, color=OTHER if view.focus else OBJECT,
+                        symbol=[symbols[o] for o in others], line=dict(width=1, color=OTHER if view.focus else OBJECT)),
+            customdata=others, hovertext=[hover[o] for o in others], hovertemplate="%{hovertext}<extra></extra>",
+            selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)),
         ))
-
-
-def member_line(run: Run, view: ViewConfig, state: MapState, object_id: str, observed: bool | None) -> str:
-    row = state.rows.get(object_id)
-    star = "★ " if object_id in state.highlighted else ""
-    parts = [f"{star}<b>{display_name(run, object_id)}</b>"]
-    if observed is not None:
-        parts.append("observed" if observed else "hidden")
-    if row is not None:
-        if row["predicted_locations"]:
-            parts.append(f"conf {fmt_conf(row['predicted_locations'][0].get('confidence'))}")
-        else:
-            parts.append("abstained")
-        parts.append(f"err {fmt_error(row['pred_xyz_error'], view.units)}")
-    return " · ".join(parts)
-
-
-def add_glyphs(fig, run, view, state, points: dict[str, tuple[float, float]], observed: dict[str, bool] | None):
-    """Plot objects, merging those at the same projected position into one count badge.
-
-    Badges sit at the members' exact (shared) coordinates. Fill shows observation status:
-    filled = all observed, hollow = all hidden, half-tone = mixed. Prediction markers
-    (observed=None) are always filled. A stack where only some members are highlighted
-    reads "k/n" with an accent ring and a neutral fill, so the whole stack isn't painted
-    as a miss.
-    """
-    groups: dict[tuple[float, float], list[str]] = defaultdict(list)
-    for object_id, (x, y) in points.items():
-        groups[(round(x, 3), round(y, 3))].append(object_id)
-
-    neutral = MUTED if state.highlighted else SLATE
-    glyphs = []
-    for members in groups.values():
-        x, y = points[members[0]]
-        n = len(members)
-        hot = sum(1 for o in members if o in state.highlighted)
-        fill_color = ACCENT if hot == n else neutral
-        ring_color = ACCENT if hot else neutral
-        if observed is None:
-            fill_state = "filled"
-        else:
-            seen = [observed[o] for o in members]
-            fill_state = "filled" if all(seen) else ("hollow" if not any(seen) else "mixed")
-        fill = {"filled": fill_color, "hollow": "white", "mixed": tint(fill_color, 0.35)}[fill_state]
-        if fill_state == "filled":
-            ring_width = 2.5 if 0 < hot < n else 1
-            ring = ring_color if 0 < hot < n else "white"
-        else:
-            ring_width, ring = 2, ring_color
-        if n == 1:
-            text, size = "", 11
-        elif 0 < hot < n:
-            text, size = f"{hot}/{n}", 25
-        else:
-            text, size = str(n), 19
-        text_color = "white" if fill_state == "filled" and (hot == n or not state.highlighted) else INK
-
-        members = sorted(members, key=lambda o: (o not in state.highlighted, run.labels.get(o, "~")))
-        header = (
-            f"<b>{n} objects here</b>" + (f" · {hot} highlighted" if hot else "") + "<br>" if n > 1 else ""
-        )
-        hover = header + "<br>".join(
-            member_line(run, view, state, o, None if observed is None else observed[o]) for o in members[:14]
-        )
-        if n > 14:
-            hover += f"<br>… {n - 14} more"
-        glyphs.append(dict(
-            hot=hot, x=x, y=y, text=text, size=size + (2 if hot else 0), fill=fill, ring=ring,
-            ring_width=ring_width, text_color=text_color, hover=hover,
+    if tracked:
+        positions = label_positions(points, tracked, span)
+        fig.add_trace(go.Scatter(
+            x=[points[o][0] for o in tracked], y=[points[o][1] for o in tracked],
+            mode="markers+text",
+            text=[object_name(run, view, o) if o in state.labelled else "" for o in tracked],
+            textposition=[positions[o] for o in tracked],
+            textfont=dict(size=11, color=INK),
+            marker=dict(size=9, color=OBJECT, symbol=[symbols[o] for o in tracked], line=dict(width=1.6, color=OBJECT)),
+            customdata=tracked, hovertext=[hover[o] for o in tracked], hovertemplate="%{hovertext}<extra></extra>",
+            selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)),
         ))
-
-    glyphs.sort(key=lambda g: g["hot"] > 0)  # highlighted drawn last (on top)
-    fig.add_trace(go.Scatter(
-        x=[g["x"] for g in glyphs],
-        y=[g["y"] for g in glyphs],
-        mode="markers+text",
-        text=[g["text"] for g in glyphs],
-        textposition="middle center",
-        textfont=dict(size=10, color=[g["text_color"] for g in glyphs]),
-        marker=dict(
-            symbol="circle",
-            size=[g["size"] for g in glyphs],
-            color=[g["fill"] for g in glyphs],
-            line=dict(color=[g["ring"] for g in glyphs], width=[g["ring_width"] for g in glyphs]),
-            opacity=[1.0 if g["hot"] or not state.highlighted else 0.75 for g in glyphs],
-        ),
-        hovertext=[g["hover"] for g in glyphs],
-        hovertemplate="%{hovertext}<extra></extra>",
-    ))
+    if state.selected in points:
+        x, y = points[state.selected]
+        fig.add_trace(go.Scatter(
+            x=[x], y=[y], mode="markers", hoverinfo="skip",
+            marker=dict(size=24, symbol="circle-open", color=INK, line=dict(width=2.5)),
+        ))
+        if state.selected not in state.labelled:
+            fig.add_annotation(
+                x=x, y=y, xref="x", yref="y", text=f"<b>{object_name(run, view, state.selected)}</b>",
+                showarrow=False, yshift=18, font=dict(size=12, color=INK), bgcolor="rgba(255,255,255,0.85)",
+            )
 
 
-def add_focus_callout(fig: go.Figure, x: float, y: float, text: str) -> None:
-    """A large ring plus a named callout, so the selected object is easy to find."""
-    fig.add_trace(go.Scatter(
-        x=[x], y=[y], mode="markers", hoverinfo="skip",
-        marker=dict(size=30, symbol="circle-open", color=ACCENT, line=dict(width=2.5)),
-    ))
-    fig.add_annotation(
-        x=x, y=y, xref="x", yref="y", text=f"<b>{text}</b>", showarrow=True,
-        arrowhead=0, arrowwidth=1.5, arrowcolor=ACCENT, ax=46, ay=-42, standoff=15,
-        font=dict(size=12, color=INK), bgcolor="white", bordercolor=ACCENT, borderwidth=1.5, borderpad=3,
-    )
-
-
-def prediction_figure(run, view, state: MapState, x_range, y_range, phase: str) -> go.Figure:
-    fig = base_figure(f"Predicted · top-1 · {phase}", view, x_range, y_range, state)
-    if not state.rows:
-        empty_message(fig, "Initialization visit: no predictions are scored")
-        return fig
-    predicted = [o for o in state.shown if state.rows[o]["predicted_locations"]]
-    if not predicted:
-        empty_message(fig, "No objects match the filters" if not state.shown else "All shown objects abstained")
-        return fig
-    ends = add_links(fig, state, view)
-    points = {o: project(state.rows[o]["predicted_locations"][0]["xyz"], view) for o in predicted}
-    add_glyphs(fig, run, view, state, points, observed=None)
-    add_link_ends(fig, run, view, state, ends)
-
-    focus = state.focus
-    if focus is not None and focus in state.rows:
-        candidates = state.rows[focus]["predicted_locations"]
-        if candidates:
-            fig.add_trace(go.Scatter(
-                x=[project(c["xyz"], view)[0] for c in candidates],
-                y=[project(c["xyz"], view)[1] for c in candidates],
-                mode="markers+text",
-                text=[str(r) for r in range(1, len(candidates) + 1)],
-                textposition="top right",
-                textfont=dict(size=12, color=ACCENT),
-                marker=dict(
-                    size=[max(22 - 3 * i, 12) for i in range(len(candidates))],
-                    symbol="diamond-open", color=ACCENT, line=dict(width=2),
-                ),
-                hovertext=[
-                    f"<b>{display_name(run, focus)}</b><br>Rank {r} of {len(candidates)} · "
-                    f"conf {fmt_conf(c.get('confidence'))}"
-                    for r, c in enumerate(candidates, start=1)
-                ],
-                hovertemplate="%{hovertext}<extra></extra>",
-            ))
-            fx, fy = project(candidates[0]["xyz"], view)
-            add_focus_callout(fig, fx, fy, f"{display_name(run, focus)} · predicted")
-    return fig
-
-
-def actual_figure(run, view, state: MapState, x_range, y_range) -> go.Figure:
-    fig = base_figure("Actual scene", view, x_range, y_range, state)
-    if state.rows:
-        points = {o: project(state.rows[o]["true_xyz"], view) for o in state.shown}
-        observed = {o: state.rows[o]["observed_this_visit"] for o in state.shown}
-    else:
-        # Initialization visit: only the observed objects have known positions.
-        points = {o["id"]: project(o["position_xyz"], view) for o in state.fallback_observed if o["id"] in state.shown}
-        observed = {o: True for o in points}
+def actual_figure(run, view, state: MapState, x_range, y_range, room_labels) -> go.Figure:
+    """True positions: filled = seen this visit, hollow = hidden. Independent of the phase."""
+    fig = base_figure("Actual", view, x_range, y_range, state, room_labels)
+    points = {o: state.truth[o] for o in state.shown if o in state.truth}
     if not points:
-        empty_message(fig, "No objects match the filters")
+        empty_message(fig, "No objects to show")
         return fig
-    add_glyphs(fig, run, view, state, points, observed)  # no error lines here: those live on the Predicted map
-    if state.focus is not None and state.focus in points:
-        fx, fy = points[state.focus]
-        add_focus_callout(fig, fx, fy, f"{display_name(run, state.focus)} · actual")
+    symbols = {o: "circle" if state.observed.get(o) else "circle-open" for o in points}
+    hover = {
+        o: f"<b>{object_name(run, view, o)}</b><br>{'seen this visit' if state.observed.get(o) else 'hidden this visit'}"
+        for o in points
+    }
+    add_objects(fig, run, view, state, points, symbols, hover, x_range[1] - x_range[0])
     return fig
+
+
+def prediction_figure(run, view, state: MapState, rows: dict[str, dict], x_range, y_range, room_labels
+                      ) -> go.Figure:
+    """Top-1 predictions: filled = within the miss threshold of the truth, crossed = a miss."""
+    fig = base_figure("Predicted", view, x_range, y_range, state, room_labels)
+    if not rows:
+        empty_message(fig, "Initialization visit: nothing is predicted")
+        return fig
+    points = {o: project(rows[o]["predicted_locations"][0]["xyz"], view)
+              for o in state.shown if o in rows and rows[o]["predicted_locations"]}
+    if not points:
+        empty_message(fig, "No predictions for the shown objects")
+        return fig
+
+    def missed(o: str) -> bool:
+        error = rows[o]["pred_xyz_error"]
+        return view.miss_threshold is not None and error is not None and error > view.miss_threshold
+
+    symbols = {o: "circle-x-open" if missed(o) else "circle" for o in points}
+    hover = {
+        o: f"<b>{object_name(run, view, o)}</b><br>top-1 error {fmt_error(rows[o]['pred_xyz_error'], view.units)}"
+        for o in points
+    }
+    # The selected object's lower-ranked candidates, faint, under the markers.
+    selected = state.selected
+    if selected in rows and len(rows[selected]["predicted_locations"]) > 1:
+        rest = rows[selected]["predicted_locations"][1:]
+        fig.add_trace(go.Scatter(
+            x=[project(c["xyz"], view)[0] for c in rest], y=[project(c["xyz"], view)[1] for c in rest],
+            mode="markers", marker=dict(size=10, symbol="diamond-open", color=INK_SOFT, line=dict(width=1.4)),
+            hovertext=[f"<b>{object_name(run, view, selected)}</b><br>candidate {r} · conf {c.get('confidence', 0):.2f}"
+                       for r, c in enumerate(rest, start=2)],
+            hovertemplate="%{hovertext}<extra></extra>",
+            selected=dict(marker=dict(opacity=1)), unselected=dict(marker=dict(opacity=1)),
+        ))
+    add_objects(fig, run, view, state, points, symbols, hover, x_range[1] - x_range[0])
+    return fig
+
+
+def select_from_map(chart_key: str) -> None:
+    points = st.session_state[chart_key]["selection"]["points"]
+    ids = [p.get("customdata") for p in points if isinstance(p.get("customdata"), str)]
+    if ids:
+        st.session_state["selected"] = ids[0]
+
+
+# --------------------------------------------------------------------------- #
+# Room labels
+# --------------------------------------------------------------------------- #
+
+LABEL_CHAR_PX = 6.3
+LABEL_HEIGHT_PX = 16
+NOMINAL_PLOT_PX = 640
+
+
+def place_room_labels(view: ViewConfig, density_points: list[tuple[float, float]], x_range) -> dict[str, dict]:
+    """Put each room label in the inside corner with the fewest markers, fixed for the whole run."""
+    units_per_px = (x_range[1] - x_range[0]) / NOMINAL_PLOT_PX
+    placements = {}
+    for room in view.rooms:
+        xs = [p[0] for p in room.polygon]
+        ys = [p[1] for p in room.polygon]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        w = len(room.label) * LABEL_CHAR_PX * units_per_px
+        h = LABEL_HEIGHT_PX * units_per_px
+        visual_top, visual_bottom = (y0, y1) if view.reverse_vertical_axis else (y1, y0)
+        step = 1 if view.reverse_vertical_axis else -1  # from the top edge into the room
+        corners = []
+        for vert, y_edge in (("top", visual_top), ("bottom", visual_bottom)):
+            inward = step if vert == "top" else -step
+            ylo, yhi = sorted((y_edge, y_edge + inward * h))
+            for horiz in ("left", "right"):
+                xlo, xhi = (x0, x0 + w) if horiz == "left" else (x1 - w, x1)
+                count = sum(1 for px, py in density_points if xlo <= px <= xhi and ylo <= py <= yhi)
+                corners.append((count, vert, horiz, y_edge))
+        _, vert, horiz, y_edge = min(corners, key=lambda c: c[0])
+        placements[room.id] = dict(
+            x=x0 if horiz == "left" else x1, y=y_edge, xanchor=horiz, yanchor=vert,
+            xshift=4 if horiz == "left" else -4, yshift=-3 if vert == "top" else 3,
+        )
+    return placements
+
+
+def run_density(evaluation_rows: list[dict], view: ViewConfig) -> list[tuple[float, float]]:
+    points = set()
+    for row in evaluation_rows:
+        points.add(tuple(round(v, 2) for v in project(row["true_xyz"], view)))
+        if row["predicted_locations"]:
+            points.add(tuple(round(v, 2) for v in project(row["predicted_locations"][0]["xyz"], view)))
+    return sorted(points)
+
+
+# --------------------------------------------------------------------------- #
+# Object inspector
+# --------------------------------------------------------------------------- #
+
+
+def render_inspector(run: Run, view: ViewConfig, visit_index: int, phase: str, options: list[str]) -> None:
+    st.markdown("**Object inspector**")
+    c_pick, c_body = st.columns([1, 2.6], gap="large")
+    with c_pick:
+        st.selectbox(
+            "Object", options=[None] + options, key="selected", label_visibility="collapsed",
+            format_func=lambda o: "Select an object…" if o is None else object_name(run, view, o),
+            help="Or click a marker on either map. The selection stays fixed while you scrub.",
+        )
+    selected = st.session_state["selected"]
+    if selected is None:
+        c_body.caption("Select an object here or click one on a map to highlight it on both maps.")
+        return
+
+    record = run.visits[visit_index]
+    rows = run.rows.get((visit_index, phase), {})
+    observed_ids = {o["id"] for o in record["observation"]["observed_objects"]}
+    present = selected in rows or selected in observed_ids
+    with c_body:
+        name = object_name(run, view, selected)
+        if not present:
+            st.markdown(f"**{name}** is not in the scene at this visit.")
+            return
+        seen = record["before"]["last_seen"].get(selected)
+        if seen is None:
+            last = "never, before this visit"
+        else:
+            x, y = project(seen["object"]["position_xyz"], view)
+            ago = record["before"]["time_minutes"] - seen["observed_at_minutes"]
+            last = (f"{fmt_since(ago)} ago at visit {seen['observed_visit_index']}, "
+                    f"at ({x:.2f}, {y:.2f})" + (f" in {seen['object']['room_id'].replace('_', ' ')}"
+                                                 if seen["object"].get("room_id") else ""))
+        facts = [
+            f"**Last seen:** {last}",
+            f"**Observed this visit:** {'yes' if selected in observed_ids else 'no'}",
+        ]
+        row = rows.get(selected)
+        if row is not None:
+            facts.append(f"**Top-1 error ({PHASE_LABELS[phase].lower()}):** {fmt_error(row['pred_xyz_error'], view.units)}"
+                         + ("" if row["predicted_locations"] else " · abstained (no candidates)"))
+        away = away_detail(run, visit_index, selected)
+        if away:
+            facts.append(f"**Away from home:** {away}")
+        st.markdown("  \n".join(facts))
+        if row is not None and row["predicted_locations"]:
+            truth = row["true_xyz"]
+            st.dataframe(
+                [
+                    {
+                        "Rank": rank,
+                        view.axis_labels[0]: round(project(c["xyz"], view)[0], 2),
+                        view.axis_labels[1]: round(project(c["xyz"], view)[1], 2),
+                        "Confidence": c.get("confidence"),
+                        f"Distance to truth ({view.units})": round(math.dist(c["xyz"], truth), 2),
+                    }
+                    for rank, c in enumerate(row["predicted_locations"], start=1)
+                ],
+                hide_index=True, width="stretch", height=min(38 + 35 * len(row["predicted_locations"]), 220),
+            )
+        elif row is None:
+            st.caption("Initialization visit: no predictions.")
+
+
+def away_detail(run: Run, visit_index: int, object_id: str) -> str | None:
+    """Curated runs only: where an away object is now versus its home placement."""
+    if run.schedule is None:
+        return None
+    entry = next((v for v in run.schedule["visits"] if v.get("visit_index") == visit_index), None)
+    if entry is None or "away_objects" not in entry:
+        return None
+    for item in entry["away_objects"]:
+        if item["id"] == object_id:
+            def where(p):
+                if not p:
+                    return "?"
+                label = (p.get("support_label") or "?").replace("_", " ")
+                return label + (f" ({p['room_id'].replace('_', ' ')})" if p.get("room_id") else "")
+            if "home" in item:
+                return f"now on/in {where(item.get('now'))}; home is {where(item.get('home'))}"
+            return "yes"
+    return "no, at its home placement"
 
 
 # --------------------------------------------------------------------------- #
 # Metrics tab
 # --------------------------------------------------------------------------- #
 
-# Color encodes the model: slate for this run's model, muted teal and rust reserved for
-# baselines added later. Line style encodes the movement metric; F1 is slightly heavier.
-TEAL = "#4a8f8b"
-RUST = "#b0623f"
-MODEL_PALETTE = (SLATE, TEAL, RUST)
+SLATE = "#4b5563"
 MOVEMENT_METRICS = (
     # key, label, dash, width
-    ("precision", "Precision", "dash", 1.6),
-    ("recall", "Recall", "dot", 1.8),
-    ("f1", "F1", "solid", 2.4),
+    ("precision", "Precision", "dash", 1.8),
+    ("recall", "Recall", "dot", 2.0),
+    ("f1", "F1", "solid", 2.6),
 )
 SELECTION_LINE = "#9aa1a9"
 DAY_LINE = "#e6e9ec"
-GRID = "#f1f3f5"
+GRID = "#eef0f2"
 MISSING_TICK = "#b9bfc7"
-PLOT_HEIGHT = 170  # plot-area height, identical for all three charts
-MARGIN = dict(l=64, r=18, t=8)  # fixed so the plot areas line up exactly
-BOTTOM_AXIS_SPACE = 70  # visit ticks, day labels and axis title, bottom chart only
+PLOT_HEIGHT = 180
+MARGIN = dict(l=70, r=18, t=8)
+BOTTOM_AXIS_SPACE = 72
 
 
 class SummariesUnavailable(Exception):
@@ -831,11 +904,7 @@ def load_summaries(run_dir: str) -> list[dict]:
 
 
 def benchmark_metric_defaults() -> dict | None:
-    """Thresholds the benchmark scores with, read from its own `summarize_visits` signature.
-
-    The run export does not record them; `run_benchmark` never overrides `hit_radius_m`, and
-    `move_threshold_m` only changes through `scene-bench --move-threshold`.
-    """
+    """Thresholds the benchmark scores with, read from `summarize_visits` (the export does not record them)."""
     try:
         import inspect
 
@@ -844,18 +913,6 @@ def benchmark_metric_defaults() -> dict | None:
         return None
     params = inspect.signature(summarize_visits).parameters
     return {name: params[name].default for name in ("move_threshold_m", "hit_radius_m", "ks")}
-
-
-def run_model_label() -> tuple[str, str]:
-    """(label, provenance). The export does not name the model; the benchmark registry may pin it down."""
-    try:
-        from scene_bench.benchmark import MODELS
-    except ImportError:
-        return "This run", "the run export does not record which model produced it"
-    if len(MODELS) == 1:
-        name = next(iter(MODELS))
-        return name.replace("-", " ").title(), f"the only model in the benchmark registry (`{name}`)"
-    return "This run", "the run export does not record which model produced it"
 
 
 def swatch(color: str, dash: str = "solid", width: float = 2, muted: bool = False) -> str:
@@ -867,19 +924,13 @@ def swatch(color: str, dash: str = "solid", width: float = 2, muted: bool = Fals
 
 
 def legend_html(items: list[dict]) -> str:
-    """Inline legend; series undefined throughout the run read e.g. "Precision — no predicted moves"."""
     parts = []
     for item in items:
-        if item.get("absent"):
-            parts.append(
-                f"<span style='white-space:nowrap;color:{INK_SOFT}'>{swatch(item['color'], item['dash'], item['width'], True)}"
-                f"{item['label']} — {item['absent']}</span>"
-            )
-        else:
-            parts.append(
-                f"<span style='white-space:nowrap'>{swatch(item['color'], item['dash'], item['width'])}{item['label']}</span>"
-            )
-    return "<span style='font-size:0.88rem'>" + " &nbsp;&nbsp; ".join(parts) + "</span>"
+        mark = swatch(item["color"], item["dash"], item["width"], bool(item.get("absent")))
+        text = f"{item['label']} — {item['absent']}" if item.get("absent") else item["label"]
+        color = f"color:{INK_SOFT};" if item.get("absent") else ""
+        parts.append(f"<span style='white-space:nowrap;{color}'>{mark}{text}</span>")
+    return "<span style='font-size:0.9rem'>" + " &nbsp;&nbsp; ".join(parts) + "</span>"
 
 
 def select_visit_from_chart(chart_key: str) -> None:
@@ -891,11 +942,11 @@ def select_visit_from_chart(chart_key: str) -> None:
 def metric_figure(series: list[dict], *, visits: list[int], selected: int | None,
                   day_spans: list[tuple[int, int, int]], rate: bool, units: str, bottom: bool,
                   where: dict[int, str]) -> go.Figure:
-    """One aligned chart. Undefined values break the line and get a muted tick below the zero line."""
+    """One aligned chart. Undefined values break the line and get a muted tick below the plot."""
     fig = go.Figure()
     values = [v for s in series for v in s["y"] if v is not None]
     top = 1.0 if rate else (max(values, default=0) or 1.0)
-    floor = -0.14 * top  # strip below the plot for missing-value ticks
+    floor = -0.14 * top
     y_range = [floor, top * 1.06]
 
     for s in series:
@@ -904,19 +955,14 @@ def metric_figure(series: list[dict], *, visits: list[int], selected: int | None
         fig.add_trace(go.Scatter(
             x=visits, y=s["y"], mode="lines+markers", connectgaps=False, name=s["label"],
             line=dict(color=s["color"], width=s["width"], dash=s["dash"]),
-            # Invisible, generous hit targets keep hover and click-to-visit without drawing markers.
-            marker=dict(size=14, color=s["color"], opacity=0),
+            marker=dict(size=14, color=s["color"], opacity=0),  # invisible hit targets
             selected=dict(marker=dict(opacity=0)), unselected=dict(marker=dict(opacity=0)),
             hovertext=s["hover"], hovertemplate="%{hovertext}<extra></extra>",
         ))
-        # A value with undefined neighbors on both sides has no segment to draw; give it a small dot so
-        # an isolated 0 still reads as a value, not as a gap.
         ys = s["y"]
-        lone = [
-            i for i, v in enumerate(ys)
-            if v is not None and (i == 0 or ys[i - 1] is None) and (i == len(ys) - 1 or ys[i + 1] is None)
-        ]
-        if lone:
+        lone = [i for i, v in enumerate(ys)
+                if v is not None and (i == 0 or ys[i - 1] is None) and (i == len(ys) - 1 or ys[i + 1] is None)]
+        if lone:  # a value with undefined neighbours has no segment: draw a dot so it reads as a value
             fig.add_trace(go.Scatter(
                 x=[visits[i] for i in lone], y=[ys[i] for i in lone], mode="markers",
                 marker=dict(size=5, color=s["color"]),
@@ -924,11 +970,10 @@ def metric_figure(series: list[dict], *, visits: list[int], selected: int | None
                 hovertext=[s["hover"][i] for i in lone], hovertemplate="%{hovertext}<extra></extra>",
             ))
 
-    # Missing-value ticks: visits where a series that is defined elsewhere has no value.
-    partial = [s for s in series if any(v is None for v in s["y"]) and any(v is not None for v in s["y"])]
+    partial_series = [s for s in series if any(v is None for v in s["y"]) and any(v is not None for v in s["y"])]
     tick_x, tick_text = [], []
     for i, visit in enumerate(visits):
-        gaps = [f"{s['label']} ({s['reasons'][i]})" for s in partial if s["y"][i] is None]
+        gaps = [f"{s['label']} ({s['reasons'][i]})" for s in partial_series if s["y"][i] is None]
         if gaps:
             tick_x.append(visit)
             tick_text.append(f"<b>{where[visit]}</b><br>Undefined: " + "<br>".join(gaps))
@@ -959,7 +1004,7 @@ def metric_figure(series: list[dict], *, visits: list[int], selected: int | None
         for day_number, start, end in day_spans:
             fig.add_annotation(
                 x=(start + end) / 2, y=0, xref="x", yref="paper", yanchor="top", yshift=-24, showarrow=False,
-                text=f"day {day_number}", font=dict(size=10, color=INK_SOFT),
+                text=f"day {day_number}", font=dict(size=11, color=INK_SOFT),
             )
     if rate:
         y_ticks = dict(tickvals=[0, 0.25, 0.5, 0.75, 1], tickformat=".0%")
@@ -968,109 +1013,74 @@ def metric_figure(series: list[dict], *, visits: list[int], selected: int | None
     fig.update_layout(
         height=PLOT_HEIGHT + MARGIN["t"] + bottom_margin,
         margin=dict(**MARGIN, b=bottom_margin),
-        showlegend=False,
-        plot_bgcolor="white", paper_bgcolor="white",
-        hovermode="closest",
+        showlegend=False, plot_bgcolor="white", paper_bgcolor="white", hovermode="closest",
         hoverlabel=dict(bgcolor="white", font=dict(color=INK, size=12), bordercolor="#c4c8ce", align="left"),
-        clickmode="event+select",
-        dragmode=False,
+        clickmode="event+select", dragmode=False,
         xaxis=dict(
             range=[visits[0] - 0.8, visits[-1] + 0.8], dtick=5, tick0=0, showgrid=False, zeroline=False,
             showline=bottom, linecolor="#c4c8ce", showticklabels=bottom, ticks="outside" if bottom else "",
-            ticklen=3, tickcolor="#c4c8ce", tickfont=dict(color=INK_SOFT, size=11), automargin=False,
-            title=dict(text="Visit (global index)" if bottom else "", font=dict(size=11, color=INK_SOFT), standoff=26),
+            ticklen=3, tickcolor="#c4c8ce", tickfont=dict(color=INK_SOFT, size=12), automargin=False,
+            title=dict(text="Visit" if bottom else "", font=dict(size=12, color=INK_SOFT), standoff=28),
         ),
-        yaxis=dict(
-            range=y_range, gridcolor=GRID, gridwidth=1, zeroline=False, showline=False,
-            tickfont=dict(color=INK_SOFT, size=11), automargin=False, **y_ticks,
-        ),
+        yaxis=dict(range=y_range, gridcolor=GRID, gridwidth=1, zeroline=False, showline=False,
+                   tickfont=dict(color=INK_SOFT, size=12), automargin=False, **y_ticks),
     )
     return fig
 
 
-def render_metrics(run: Run, view: ViewConfig, run_dir: Path, visit_index: int) -> None:
+def render_metrics(run: Run, view: ViewConfig, run_dir: Path, visit_index: int, phase: str,
+                   groups: dict[int, str], group_source: str) -> None:
+    if run.schedule is not None:
+        render_schedule_summary(run.schedule)
     try:
         summaries = sorted(load_summaries(str(run_dir.resolve())), key=lambda s: s["visit_index"])
     except SummariesUnavailable as exc:
         st.warning(f"Metrics are unavailable: {exc} The Scene tab still works.")
         return
-    summaries = [s for s in summaries if s["visit_index"] in run.scored_visits]  # never the init visit
+    summaries = [s for s in summaries if s["visit_index"] in run.scored_visits]
     if not summaries:
         st.info("This run has no scored visits to chart.")
         return
 
     visits = [s["visit_index"] for s in summaries]
     ks = sorted({int(k) for s in summaries for p in PHASES for k in s[p]["all_objects"]["hit_at_k"]})
-    day_spans: list[tuple[int, int, int]] = []  # (day number, first visit, last visit)
+    day_spans: list[tuple[int, int, int]] = []
     for s in summaries:
         number = run.day_order.index(s["day_id"]) + 1
         if day_spans and day_spans[-1][0] == number:
             day_spans[-1] = (number, day_spans[-1][1], s["visit_index"])
         else:
             day_spans.append((number, s["visit_index"], s["visit_index"]))
-    where = {
-        s["visit_index"]: f"Visit {s['visit_index']} · day {run.day_order.index(s['day_id']) + 1}/"
-        f"{len(run.day_order)} ({s['day_id']})"
-        for s in summaries
-    }
+    where = {s["visit_index"]: f"Visit {s['visit_index']} · day {run.day_order.index(s['day_id']) + 1}" for s in summaries}
     selected = visit_index if visit_index in visits else None
     defaults = benchmark_metric_defaults()
-    model_label, model_source = run_model_label()
-    # One run per tab for now; more baselines become more entries here, each with the next palette color.
-    models = [(model_label, MODEL_PALETTE[0], summaries)]
+    radius = f"{defaults['hit_radius_m']:g} {view.units}" if defaults else "the hit radius"
 
-    # ---- Header ---------------------------------------------------------------- #
-    st.session_state.setdefault("metrics_phase", "prior")
-    c_sel, c_phase, c_open = st.columns([4.6, 1.6, 1.4], vertical_alignment="center")
-    with c_sel:
+    st.markdown(
+        f"<span style='color:{INK_SOFT}'>{PHASE_LABELS[phase]} · per-visit values as saved · "
+        "click a line to open that visit</span>", unsafe_allow_html=True,
+    )
+    with st.expander("Metric definitions"):
+        move = f"{defaults['move_threshold_m']:g} {view.units}" if defaults else "the move threshold"
         st.markdown(
-            (f"**Visit {visit_index}** selected" if selected is not None
-             else f"**Visit {visit_index}** is the initialization visit and is not scored")
-            + f" <span style='color:{INK_SOFT}'>· click a line to select a visit · per-visit values, unsmoothed</span>",
-            unsafe_allow_html=True,
-        )
-    with c_phase:
-        phase = st.segmented_control(
-            "Phase", options=PHASES, required=True, format_func=str.capitalize, key="metrics_phase",
-            label_visibility="collapsed",
-        )
-    with c_open:
-        st.button(
-            f"Open visit {visit_index} in Scene", width="stretch",
-            on_click=lambda: st.session_state.update(tab="Scene"),
-        )
-
-    radius = f"{defaults['hit_radius_m']:g} {view.units}" if defaults else "the benchmark's hit radius"
-    with st.expander("Metric definitions and thresholds"):
-        thresholds = (
-            f"- **Thresholds:** move threshold {defaults['move_threshold_m']:g} {view.units}, hit radius "
-            f"{radius}. These are the benchmark's `summarize_visits` defaults; the run export does not "
-            "record them, and `run_benchmark` never overrides the hit radius."
-            if defaults else "- **Thresholds:** the benchmark's defaults could not be imported."
-        )
-        st.markdown(
-            f"""{thresholds}
-- **Model:** {model_label}, {model_source}. Its lines are slate; teal and rust are reserved for added baselines.
-- **Movement detection:** an object *moved* if its true position is more than the move threshold from where it
-  was last seen before the visit; the model *predicts a move* if its top-1 candidate is that far from the
-  last-seen position. Precision = tp / (tp + fp), recall = tp / (tp + fn), F1 = 2tp / (2tp + fp + fn).
-- **Median top-1 XYZ error:** median distance from the top-ranked candidate to the true position, in {view.units}.
-- **Hit@K:** share of objects with any of the top K candidates within {radius} of the true position.
-- **Movers** are the objects that actually moved by the definition above.
-- **Prior** scores every object before the visit. **Posterior** scores only objects *not observed* this visit,
-  since an observed object can simply be copied.
-- **Undefined values** (an empty denominator, e.g. precision with no predicted moves) break the line and get a
-  muted tick under the chart; hover the tick for the reason. A value of 0 is drawn on the 0% gridline, as a line,
-  or as a small dot when both neighbouring visits are undefined.
-- Values are plotted exactly as saved in `summaries.json`, from `scene_bench/evaluation/metrics.py`."""
+            f"""- **Movement detection:** an object *moved* if its true position is more than {move} from where it was
+  last seen before the visit; the model *predicts a move* if its top-1 candidate is that far from the last-seen
+  position. Precision = tp / (tp + fp), recall = tp / (tp + fn), F1 = 2tp / (2tp + fp + fn).
+- **Median top-1 XYZ error:** median distance from the top-ranked candidate to the true position.
+- **Accuracy@K:** share of objects with any of the top K candidates within {radius} of the true position
+  (saved as `hit_at_k`).
+- **Before looking** scores every object; **After looking** scores only objects *not observed* this visit.
+- **Undefined values** (an empty denominator) break the line and get a muted tick under the chart; hover it for
+  the reason. A real 0 is drawn on the 0% line.
+- **Visit groups** use {group_source}. The away-from-home count is a schedule diagnostic, separate from the
+  movement metric above.
+- Thresholds are the benchmark's `summarize_visits` defaults; the run export does not record them."""
         )
 
     def chart(name: str, fig: go.Figure) -> None:
         key = f"metric::{name}::{visit_index}::{phase}"  # fresh widget per visit, so old clicks don't linger
-        st.plotly_chart(
-            fig, key=key, on_select=partial(select_visit_from_chart, key), selection_mode="points",
-            config={"displaylogo": False, "displayModeBar": False},
-        )
+        st.plotly_chart(fig, key=key, on_select=partial(select_visit_from_chart, key), selection_mode="points",
+                        config={"displaylogo": False, "displayModeBar": False})
 
     def title_row(title: str, legend: str, controls: int = 0):
         cols = st.columns([5.2] + [1.25] * controls, vertical_alignment="bottom") if controls else [st.container()]
@@ -1080,100 +1090,88 @@ def render_metrics(run: Run, view: ViewConfig, run_dir: Path, visit_index: int) 
     pct = lambda v: f"{v:.1%}"  # noqa: E731
     noun = lambda subset: "movers" if subset == "movers" else "objects"  # noqa: E731
 
-    def location_reason(s: dict, subset: str) -> str:
-        return f"no {noun(subset)} scored" if s[phase][subset]["num_scored"] == 0 else "no saved errors"
-
-    # ---- 1. Movement detection --------------------------------------------------- #
-    movement_reason = {
-        "precision": lambda c: "no predicted moves",
-        "recall": lambda c: "no actual movers",
-        "f1": lambda c: "no predicted or actual moves",
-    }
+    # 1. Movement detection: one color, line style per metric.
+    reasons = {"precision": "no predicted moves", "recall": "no actual movers", "f1": "no predicted or actual moves"}
     series, legend = [], []
-    for label_model, color, model_summaries in models:
-        for metric, label, dash, width in MOVEMENT_METRICS:
-            ys = [s[phase]["movement"][metric] for s in model_summaries]
-            c = [s[phase]["movement"]["counts"] for s in model_summaries]
-            name = label if len(models) == 1 else f"{label_model} {label}"
-            series.append(dict(
-                label=name, color=color, dash=dash, width=width, y=ys,
-                reasons=[movement_reason[metric](ci) for ci in c],
-                hover=[
-                    f"<b>{label_model} · {label}</b><br>{where[s['visit_index']]}<br>"
-                    f"{label} = {'undefined' if v is None else pct(v)}<br>tp {ci['tp']} · fp {ci['fp']} · fn {ci['fn']}"
-                    for s, v, ci in zip(model_summaries, ys, c)
-                ],
-            ))
-            absent = movement_reason[metric](None) if all(v is None for v in ys) else None
-            legend.append(dict(label=name, color=color, dash=dash, width=width, absent=absent))
-    title_row("Movement detection", legend_html(legend))
+    for metric, label, dash, width in MOVEMENT_METRICS:
+        ys = [s[phase]["movement"][metric] for s in summaries]
+        counts = [s[phase]["movement"]["counts"] for s in summaries]
+        series.append(dict(
+            label=label, color=SLATE, dash=dash, width=width, y=ys, reasons=[reasons[metric]] * len(ys),
+            hover=[f"<b>{label}</b><br>{where[s['visit_index']]}<br>{'undefined' if v is None else pct(v)}<br>"
+                   f"tp {c['tp']} · fp {c['fp']} · fn {c['fn']}" for s, v, c in zip(summaries, ys, counts)],
+        ))
+        legend.append(dict(label=label, color=SLATE, dash=dash, width=width,
+                           absent=reasons[metric] if all(v is None for v in ys) else None))
+    title_row("Movement detection: precision / recall / F1", legend_html(legend))
     chart("movement", metric_figure(series, visits=visits, selected=selected, day_spans=day_spans, rate=True,
                                     units=view.units, bottom=False, where=where))
 
-    # ---- 2. Location error ----------------------------------------------------------- #
-    def model_legend(series_list):
-        return legend_html([
-            dict(label=s["label"], color=s["color"], dash="solid", width=2.2,
-                 absent=s["reasons"][0] if all(v is None for v in s["y"]) else None)
-            for s in series_list
-        ])
+    def single_legend(s):
+        absent = s["reasons"][0] if all(v is None for v in s["y"]) else None
+        return legend_html([dict(label=s["label"], color=SLATE, dash="solid", width=2.4, absent=absent)])
 
+    # 2. Median top-1 XYZ error.
     st.session_state.setdefault("err_subset", "all_objects")
-    series = []
-    for label_model, color, model_summaries in models:
-        subset = st.session_state["err_subset"]
-        ys = [s[phase][subset]["median_xyz_error"] for s in model_summaries]
-        series.append(dict(
-            label=label_model, color=color, dash="solid", width=2.2, y=ys,
-            reasons=[location_reason(s, subset) for s in model_summaries],
-            hover=[
-                f"<b>{label_model} · median top-1 error</b><br>{where[s['visit_index']]}<br>"
-                f"{'undefined' if v is None else f'{v:.2f} {view.units}'}<br>"
-                f"{s[phase][subset]['num_scored']} {noun(subset)} scored"
-                for s, v in zip(model_summaries, ys)
-            ],
-        ))
-    (c_err,) = title_row(f"Median top-1 XYZ error ({view.units})", model_legend(series), controls=1)
+    subset = st.session_state["err_subset"]
+    ys = [s[phase][subset]["median_xyz_error"] for s in summaries]
+    err = dict(
+        label=f"Median top-1 error, {noun(subset)}", color=SLATE, dash="solid", width=2.4, y=ys,
+        reasons=[f"no {noun(subset)} scored" if s[phase][subset]["num_scored"] == 0 else "no saved errors"
+                 for s in summaries],
+        hover=[f"<b>Median top-1 error</b><br>{where[s['visit_index']]}<br>"
+               f"{'undefined' if v is None else f'{v:.2f} {view.units}'}<br>{s[phase][subset]['num_scored']} "
+               f"{noun(subset)} scored" for s, v in zip(summaries, ys)],
+    )
+    (c_err,) = title_row(f"XYZ error ({view.units})", single_legend(err), controls=1)
     with c_err:
-        st.segmented_control(
-            "Objects", options=("all_objects", "movers"), required=True, key="err_subset",
-            format_func=lambda o: "All" if o == "all_objects" else "Movers", label_visibility="collapsed",
-        )
-    chart("error", metric_figure(series, visits=visits, selected=selected, day_spans=day_spans, rate=False,
+        st.segmented_control("Objects", options=("all_objects", "movers"), required=True, key="err_subset",
+                             format_func=lambda o: "All" if o == "all_objects" else "Movers",
+                             label_visibility="collapsed")
+    chart("error", metric_figure([err], visits=visits, selected=selected, day_spans=day_spans, rate=False,
                                  units=view.units, bottom=False, where=where))
 
-    # ---- 3. Hit@K ------------------------------------------------------------------------ #
+    # 3. Accuracy@K.
     st.session_state.setdefault("hit_subset", "all_objects")
-    st.session_state.setdefault("hit_k", ks[0])
-    if st.session_state["hit_k"] not in ks:
+    if st.session_state.get("hit_k") not in ks:
         st.session_state["hit_k"] = ks[0]
     k, subset = st.session_state["hit_k"], st.session_state["hit_subset"]
-    series = []
-    for label_model, color, model_summaries in models:
-        ys = [s[phase][subset]["hit_at_k"].get(str(k)) for s in model_summaries]
-        series.append(dict(
-            label=label_model, color=color, dash="solid", width=2.2, y=ys,
-            reasons=[f"no {noun(subset)} scored" for _ in model_summaries],
-            hover=[
-                f"<b>{label_model} · Hit@{k}</b><br>{where[s['visit_index']]}<br>"
-                f"Hit@{k} = {'undefined' if v is None else pct(v)}<br>"
-                f"{s[phase][subset]['num_scored']} {noun(subset)} scored"
-                for s, v in zip(model_summaries, ys)
-            ],
-        ))
-    c_k, c_hit = title_row(f"Hit@{k} within {radius}", model_legend(series), controls=2)
+    ys = [s[phase][subset]["hit_at_k"].get(str(k)) for s in summaries]
+    hit = dict(
+        label=f"Accuracy@{k}, {noun(subset)}", color=SLATE, dash="solid", width=2.4, y=ys,
+        reasons=[f"no {noun(subset)} scored"] * len(ys),
+        hover=[f"<b>Accuracy@{k}</b><br>{where[s['visit_index']]}<br>{'undefined' if v is None else pct(v)}<br>"
+               f"{s[phase][subset]['num_scored']} {noun(subset)} scored" for s, v in zip(summaries, ys)],
+    )
+    c_k, c_hit = title_row(f"Accuracy@{k} within {radius}", single_legend(hit), controls=2)
     with c_k:
-        st.segmented_control(
-            "K", options=ks, required=True, key="hit_k", format_func=lambda v: f"K={v}",
-            label_visibility="collapsed",
-        )
+        st.segmented_control("K", options=ks, required=True, key="hit_k", format_func=lambda v: f"K={v}",
+                             label_visibility="collapsed")
     with c_hit:
-        st.segmented_control(
-            "Objects", options=("all_objects", "movers"), required=True, key="hit_subset",
-            format_func=lambda o: "All" if o == "all_objects" else "Movers", label_visibility="collapsed",
-        )
-    chart("hit", metric_figure(series, visits=visits, selected=selected, day_spans=day_spans, rate=True,
+        st.segmented_control("Objects", options=("all_objects", "movers"), required=True, key="hit_subset",
+                             format_func=lambda o: "All" if o == "all_objects" else "Movers",
+                             label_visibility="collapsed")
+    chart("hit", metric_figure([hit], visits=visits, selected=selected, day_spans=day_spans, rate=True,
                                units=view.units, bottom=True, where=where))
+
+
+def render_schedule_summary(schedule: dict) -> None:
+    """Quota, gaps and diagnostic-group counts of a curated run."""
+    summary = schedule["summary"]
+    labels = summary.get("group_labels", {})
+    buckets = " · ".join(
+        f"{b} away {summary['bucket_achieved'][b]}/{summary['bucket_targets'][b]}" for b in summary["bucket_targets"]
+    )
+    gaps = summary.get("gaps", {})
+    gap_text = (f" · same-day gaps median {gaps['median']:g} min (min {gaps['min']:g}, max {gaps['max']:g})"
+                if gaps.get("count") else "")
+    st.markdown(
+        f"**Curated schedule** · {summary['scored_visits']} of {summary['target_scored_visits']} scored visits · "
+        f"{buckets}{gap_text}"
+    )
+    cols = st.columns(len(summary["groups"]))
+    for col, (group, count) in zip(cols, summary["groups"].items()):
+        col.metric(labels.get(group, group), count)
 
 
 # --------------------------------------------------------------------------- #
@@ -1181,62 +1179,9 @@ def render_metrics(run: Run, view: ViewConfig, run_dir: Path, visit_index: int) 
 # --------------------------------------------------------------------------- #
 
 
-def toggle_chip() -> None:
-    st.session_state["miss_chip"] = not st.session_state["miss_chip"]
-
-
-def select_miss(list_key: str, names: list[str]) -> None:
-    """Miss-list click → inspected object (clicking the selected row again clears it)."""
-    selection = st.session_state[list_key]["selection"]["rows"]
-    st.session_state["focus_name"] = names[selection[0]] if selection else NONE_LABEL
-
-
-def miss_list(run: Run, view: ViewConfig, rows: dict[str, dict], misses: set[str], before: dict,
-              focus: str | None, list_key_suffix: str) -> None:
-    """Compact, clickable list of hidden misses, largest top-1 error first."""
-    ordered = sorted(misses, key=lambda o: (-rows[o]["pred_xyz_error"], object_sort_key(o)))
-    st.markdown(
-        f"**Hidden misses · {len(ordered)}** <span style='color:{INK_SOFT}'>· click a row</span>",
-        unsafe_allow_html=True,
-    )
-    if not ordered:
-        st.caption("No hidden object misses by the threshold at this visit.")
-        return
-    now = before["time_minutes"]
-    table = []
-    for o in ordered:
-        seen = before["last_seen"].get(o)
-        table.append({
-            "Object": display_name(run, o),
-            f"Error ({view.units})": rows[o]["pred_xyz_error"],
-            "Last seen": fmt_since(None if seen is None else now - seen["observed_at_minutes"]) + (
-                "" if seen is None else " ago"
-            ),
-        })
-    names = [r["Object"] for r in table]
-    # The key carries the current focus, so the highlighted row always matches the inspector.
-    key = f"miss_list::{list_key_suffix}::{focus}"
-    st.dataframe(
-        table, key=key, hide_index=True, width="stretch",
-        height=min(38 + 35 * len(table), MAP_HEIGHT - 40),
-        on_select=partial(select_miss, key, names), selection_mode="single-row",
-        selection_default={"selection": {"rows": [names.index(display_name(run, focus))]}}
-        if focus in misses else None,
-        column_config={
-            "Object": st.column_config.TextColumn(),
-            f"Error ({view.units})": st.column_config.NumberColumn(format="%.2f", width="small"),
-            "Last seen": st.column_config.TextColumn(width="small"),
-        },
-    )
-
-
 def main() -> None:
     st.set_page_config(page_title="Scene viewer", layout="wide")
-    st.markdown(
-        "<style>.block-container{padding-top:1.1rem;padding-bottom:0.5rem}"
-        "div[data-testid='stCaptionContainer']{margin-top:-0.4rem}</style>",
-        unsafe_allow_html=True,
-    )
+    st.markdown("<style>.block-container{padding-top:1.1rem;padding-bottom:0.5rem}</style>", unsafe_allow_html=True)
 
     args = parse_args()
     run_dir = Path(args.run_dir)
@@ -1252,194 +1197,117 @@ def main() -> None:
     if not visit_records:
         fail(f"`{run_dir / 'visit_records.json'}` contains no visits")
 
-    run = build_run(visit_records, evaluation_rows)
+    run = build_run(visit_records, evaluation_rows, load_schedule(str(run_dir.resolve())))
     x_range, y_range = axis_bounds(visit_records, evaluation_rows, view)
     room_labels = place_room_labels(view, run_density(evaluation_rows, view), x_range) if view.rooms else {}
     visit_indices = sorted(run.visits)
     scored = set(run.scored_visits)
+    defaults = benchmark_metric_defaults()
+    groups, group_source = visit_groups(run, view, defaults["move_threshold_m"] if defaults else 0.1)
 
-    # Widgets below the maps are read here first, so their state needs defaults up front.
     st.session_state.setdefault("visit", visit_indices[0])
-    st.session_state.setdefault("hidden_only", False)
-    st.session_state.setdefault("min_error", 0.0)
-    st.session_state.setdefault("all_links", False)
-    st.session_state.setdefault("miss_chip", False)
-    st.session_state.setdefault("focus_name", NONE_LABEL)
     st.session_state.setdefault("phase", "prior")
+    st.session_state.setdefault("selected", None)
+    st.session_state.setdefault("show_all", not view.focus)
     st.session_state.setdefault("tab", "Scene")
 
-    # ---- Shared visit selector (drives both tabs) --------------------------- #
-    c_visit, c_jump = st.columns([7, 1.6], vertical_alignment="bottom")
+    # ---- Visit scrubber, phase and jump shortcuts (drive both tabs) ---------- #
+    c_visit, c_phase = st.columns([5, 1.6], vertical_alignment="bottom")
     with c_visit:
         visit_index = st.select_slider(
             "Visit", options=visit_indices, key="visit",
             format_func=lambda i: f"{i} · init" if i not in scored else str(i),
         )
-    with c_jump:
-        first_scored = run.scored_visits[0] if run.scored_visits else None
-        st.button(
-            "Jump to first scored visit", width="stretch",
-            disabled=first_scored is None or visit_index == first_scored,
-            on_click=lambda: st.session_state.update(visit=first_scored),
+    with c_phase:
+        phase = st.segmented_control("Prediction", options=PHASES, required=True, key="phase",
+                                     format_func=PHASE_LABELS.get)
+
+    record = run.visits[visit_index]
+    before = record["before"]
+    c_head, *c_jumps = st.columns([4.2, 1, 1, 1], vertical_alignment="center")
+    with c_head:
+        day_number = run.day_order.index(before["day_id"]) + 1
+        status = "" if visit_index in scored else " · initialization, not scored"
+        st.markdown(
+            f"**Visit {visit_index}** · day {day_number}/{len(run.day_order)} · "
+            f"{fmt_clock(before['time_of_day_minutes'])}{status}  \n"
+            f"{coverage_summary(run, view, visit_index)}"
+        )
+    for col, (group, label) in zip(c_jumps, GROUP_SHORTCUTS):
+        members = [v for v in visit_indices if groups.get(v) == group]
+        later = [v for v in members if v > visit_index]
+        target = later[0] if later else (members[0] if members else None)
+        col.button(
+            f"{label} · {len(members)}", key=f"jump::{group}", width="stretch",
+            disabled=target is None or target == visit_index,
+            on_click=jump_to, args=(target,) if target is not None else (visit_index,),
+            help=f"Jump to the next visit in this group ({group_source}). The replay stays chronological.",
         )
 
     scene_tab, metrics_tab = st.tabs(["Scene", "Metrics"], key="tab", on_change="rerun")
-    with metrics_tab:
-        render_metrics(run, view, run_dir, visit_index)
     with scene_tab:
-        render_scene(run, view, visit_index, scored, x_range, y_range, room_labels)
+        render_scene(run, view, visit_index, phase, x_range, y_range, room_labels)
+    with metrics_tab:
+        render_metrics(run, view, run_dir, visit_index, phase, groups, group_source)
 
 
-def render_scene(run: Run, view: ViewConfig, visit_index: int, scored: set[int], x_range, y_range,
-                 room_labels: dict[str, dict]) -> None:
+def render_scene(run: Run, view: ViewConfig, visit_index: int, phase: str, x_range, y_range, room_labels) -> None:
     record = run.visits[visit_index]
-    phase = st.session_state["phase"]
+    observation = record["observation"]
     rows = run.rows.get((visit_index, phase), {})
-    hidden_only = st.session_state["hidden_only"]
-    min_error = st.session_state["min_error"]
+    # Truth and coverage come from the visit, not the phase, so the Actual map never changes with it.
+    truth_rows = run.rows.get((visit_index, "prior")) or run.rows.get((visit_index, "posterior")) or {}
+    if truth_rows:
+        truth = {o: project(r["true_xyz"], view) for o, r in truth_rows.items()}
+        observed = {o: r["observed_this_visit"] for o, r in truth_rows.items()}
+    else:  # initialization: the observation is the whole scene
+        truth = {o["id"]: project(o["position_xyz"], view) for o in observation["observed_objects"]}
+        observed = {o: True for o in truth}
 
-    # ---- Filtering (applies to both maps) ---------------------------------- #
-    if rows:
-        candidates = sorted(rows, key=object_sort_key)
+    focus = [o for o in view.focus if o in run.labels or o in truth]
+    show_all = st.session_state["show_all"]
+    everyone = sorted(set(run.labels) | set(truth), key=object_sort_key)
+    others = [o for o in everyone if o not in view.focus]
+    options = focus + (others if show_all or not view.focus else [])
+    if st.session_state["selected"] not in options:
+        st.session_state["selected"] = None
+    selected = st.session_state["selected"]
 
-        def keep(object_id: str) -> bool:
-            row = rows[object_id]
-            if hidden_only and row["observed_this_visit"]:
-                return False
-            if min_error > 0 and (row["pred_xyz_error"] is None or row["pred_xyz_error"] < min_error):
-                return False
-            return True
-    else:
-        candidates = sorted({o["id"] for o in record["observation"]["observed_objects"]}, key=object_sort_key)
-
-        def keep(object_id: str) -> bool:
-            # Without rows every known object is observed and has no error.
-            return not hidden_only and min_error <= 0
-    shown = [o for o in candidates if keep(o)]
-
-    # Hidden misses: hidden this visit and saved top-1 error at or above the configured threshold.
-    misses = set()
-    if view.miss_threshold is not None and rows:
-        misses = {
-            o for o in shown
-            if not rows[o]["observed_this_visit"]
-            and rows[o]["pred_xyz_error"] is not None
-            and rows[o]["pred_xyz_error"] >= view.miss_threshold
-        }
-
-    by_name = {display_name(run, o): o for o in shown}
-    if st.session_state["focus_name"] not in by_name:
-        st.session_state["focus_name"] = NONE_LABEL
-    focus = by_name.get(st.session_state["focus_name"])
-
-    highlighted = set(misses) if st.session_state["miss_chip"] else set()
-    if focus is not None:
-        highlighted.add(focus)
-
-    # ---- Visit summary + miss chip ----------------------------------------- #
-    before = record["before"]
-    day_id = before["day_id"]
-    rooms = record["observation"]["inspected_room_ids"]
-    c_chip, c_phase, c_info = st.columns([1.6, 1.5, 6], vertical_alignment="center")
-    with c_phase:
-        st.segmented_control(
-            "Phase", options=PHASES, required=True, format_func=str.capitalize, key="phase",
-            label_visibility="collapsed",
-        )
-    with c_chip:
-        if view.miss_threshold is not None:
-            active = st.session_state["miss_chip"]
-            st.button(
-                f"{'✓ ' if active else ''}Hidden misses ≥ {view.miss_threshold:g} {view.units} · {len(misses)}",
-                key="miss_chip_button", type="primary" if active else "secondary", width="stretch",
-                on_click=toggle_chip, disabled=not rows,
-                help="Highlight objects hidden this visit whose saved top-1 error is at least the "
-                "threshold, link their predictions to the truth, and list them beside the maps.",
-            )
-    with c_info:
-        visit_label = (
-            f"**Visit {visit_index}** at {fmt_clock(before['time_of_day_minutes'])}"
-            if visit_index in scored
-            else f"**Visit {visit_index} · initialization** at {fmt_clock(before['time_of_day_minutes'])} (not scored)"
-        )
-        errors = [rows[o]["pred_xyz_error"] for o in shown if rows and rows[o]["pred_xyz_error"] is not None]
-        mean_err = f" · mean top-1 error {sum(errors) / len(errors):.2f} {view.units}" if errors else ""
-        st.markdown(
-            f"**Day** {day_id} ({run.day_order.index(day_id) + 1}/{len(run.day_order)}) &nbsp;·&nbsp; "
-            f"{visit_label} &nbsp;·&nbsp; "
-            f"**Inspected:** {', '.join(r.replace('_', ' ') for r in rooms) or 'none'}  \n"
-            f"<span style='color:{INK_SOFT}'>Showing {len(shown)} of {len(candidates)} objects{mean_err}"
-            f"{' · filters active' if hidden_only or min_error > 0 else ''}</span>",
-            unsafe_allow_html=True,
-        )
-
-    # ---- Maps -------------------------------------------------------------- #
+    shown = [o for o in options if o in truth or o in rows]
+    labelled = set(view.focus)
     state = MapState(
-        rows=rows, shown=shown, highlighted=highlighted, focus=focus, inspected_rooms=set(rooms),
-        all_links=st.session_state["all_links"], fallback_observed=record["observation"]["observed_objects"],
-        room_labels=room_labels,
+        truth=truth, observed=observed, shown=shown, labelled=labelled, selected=selected,
+        inspected_rooms=set(observation["inspected_room_ids"]) if visit_index in run.scored_visits else set(),
+        patches=observation.get("inspected_patches", []),
     )
-    show_list = st.session_state["miss_chip"] and bool(rows) and view.miss_threshold is not None
-    if show_list:
-        left, right, side = st.columns([1, 1, 0.72], gap="small")
-    else:
-        left, right = st.columns(2, gap="small")
+
+    left, right = st.columns(2, gap="small")
     with left:
         st.plotly_chart(
-            prediction_figure(run, view, state, x_range, y_range, phase),
-            key="pred_map", config={"displaylogo": False},
+            prediction_figure(run, view, state, rows, x_range, y_range, room_labels), key="pred_map",
+            on_select=partial(select_from_map, "pred_map"), selection_mode="points",
+            config={"displaylogo": False},
         )
     with right:
-        st.plotly_chart(actual_figure(run, view, state, x_range, y_range), key="actual_map", config={"displaylogo": False})
-    if show_list:
-        with side:
-            miss_list(run, view, rows, misses, before, focus, f"{visit_index}::{phase}")
-    st.caption(
-        "● filled = observed this visit · ○ hollow = hidden · ◐ half-tone = mixed group · "
-        "number = objects at the same spot, k/n = k of them highlighted (hover lists them) · "
-        f"<span style='color:{ACCENT}'>■</span> highlighted · Predicted map: line from top-1 prediction "
-        "to the hollow true position",
+        st.plotly_chart(
+            actual_figure(run, view, state, x_range, y_range, room_labels), key="actual_map",
+            on_select=partial(select_from_map, "actual_map"), selection_mode="points",
+            config={"displaylogo": False},
+        )
+
+    searched = "searched patch" if run.has_patches and state.patches else "inspected room"
+    miss = (f" · ⊗ predicted more than {view.miss_threshold:g} {view.units} off" if view.miss_threshold else "")
+    c_legend, c_toggle = st.columns([5, 1.2], vertical_alignment="center")
+    c_legend.caption(
+        f"Actual: ● seen this visit · ○ hidden &nbsp;|&nbsp; Predicted: ● top-1 prediction{miss} &nbsp;|&nbsp; "
+        f"<span style='color:{ACCENT}'>■</span> {searched} · ◯ selected object · click a marker to select it",
         unsafe_allow_html=True,
     )
+    if view.focus:
+        c_toggle.toggle("Show all objects", key="show_all",
+                        help="Also draw every other object as a small grey dot and list it in the inspector.")
 
-    # ---- Filters and inspector (below the maps) ---------------------------- #
-    c_filters, c_inspect = st.columns([1, 1.4], gap="large")
-    with c_filters:
-        st.markdown("**Filters** <span style='color:#6b7280'>(both maps)</span>", unsafe_allow_html=True)
-        f1, f2, f3 = st.columns([1, 1.3, 1.3], vertical_alignment="bottom")
-        with f1:
-            st.toggle("Hidden only", key="hidden_only")
-        with f2:
-            st.number_input(
-                f"Min top-1 error ({view.units})", min_value=0.0, step=0.5, key="min_error",
-                help="0 disables the filter. When active, objects without a saved error (abstentions) are hidden.",
-            )
-        with f3:
-            st.toggle("Links for all shown", key="all_links", help="Faint prediction → truth links for every object.")
-    with c_inspect:
-        st.markdown("**Inspect object**", unsafe_allow_html=True)
-        options = [NONE_LABEL] + sorted(by_name, key=lambda n: (run.labels.get(by_name[n], "~"), object_sort_key(by_name[n])))
-        st.selectbox("Object", options=options, key="focus_name", label_visibility="collapsed")
-        if focus is not None and rows:
-            row = rows[focus]
-            truth = row["true_xyz"]
-            table = [
-                {
-                    "rank": rank,
-                    f"{view.axis_labels[0]}": round(project(c["xyz"], view)[0], 2),
-                    f"{view.axis_labels[1]}": round(project(c["xyz"], view)[1], 2),
-                    "confidence": c.get("confidence"),
-                    f"xyz dist to truth ({view.units})": round(math.dist(c["xyz"], truth), 2),
-                }
-                for rank, c in enumerate(row["predicted_locations"], start=1)
-            ]
-            status = "observed" if row["observed_this_visit"] else "hidden"
-            st.caption(
-                f"{status} this visit · saved top-1 error {fmt_error(row['pred_xyz_error'], view.units)}"
-                + ("" if table else " · abstained (no candidates)")
-            )
-            if table:
-                st.dataframe(table, hide_index=True, width="stretch", height=min(38 + 35 * len(table), 220))
+    render_inspector(run, view, visit_index, phase, options)
 
 
 main()

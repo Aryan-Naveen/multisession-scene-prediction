@@ -10,7 +10,7 @@ from pathlib import Path
 
 from scene_bench.benchmark import DATASETS, MODELS, run_benchmark
 from scene_bench.datasets.homer import homer_room_ids, load_homer_day
-from scene_bench.protocol.sampler import generate_sessions, generate_visit_plan
+from scene_bench.protocol.sampler import generate_sessions, generate_visit_plan, load_schedule_config
 
 
 def parse_time(text: str) -> float:
@@ -121,22 +121,48 @@ def sample_sessions(args: argparse.Namespace) -> int:
 
 def benchmark(args: argparse.Namespace) -> int:
     """Run one model over a household's days and print per-visit prior/posterior metrics."""
+    schedule_config = None
+    if args.schedule_config:
+        try:
+            schedule_config = load_schedule_config(args.schedule_config)
+        except (OSError, ValueError) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        # The config names its own data; explicit flags may only repeat it.
+        for flag, given, wanted in (("--dataset", args.dataset, schedule_config.dataset),
+                                    ("--household", args.household, schedule_config.household),
+                                    ("--split", args.split, schedule_config.split)):
+            if given is not None and given != wanted:
+                print(f"error: {flag} {given} conflicts with {args.schedule_config} ({wanted})", file=sys.stderr)
+                return 2
+        if args.seed is not None:
+            print("note: --seed is ignored with --schedule-config; the config sets `seed` and `route_seed`",
+                  file=sys.stderr)
+        args.dataset, args.household, args.split = (
+            schedule_config.dataset, schedule_config.household, schedule_config.split)
+    args.dataset = args.dataset or "homer-plus"
+    args.household = args.household or "A"
+    args.split = args.split or "test"
+    seed = 0 if args.seed is None else args.seed
+
     result = run_benchmark(
         dataset=args.dataset,
         household=args.household,
         split=args.split,
         model=args.model,
-        seed=args.seed,
+        seed=seed,
         max_days=args.max_days,
         move_threshold_m=args.move_threshold,
         output_dir=args.output,
+        schedule_config=schedule_config,
     )
 
     def num(value: float | None) -> str:
         return "-" if value is None else f"{value:.2f}"
 
     columns = ("DAY", "VISIT", "TIME", "PHASE", "COVERAGE", "MOVE F1", "MOVER ERR", "MOVER HIT@3", "MOVERS")
-    print(f"{args.model} on Household{args.household} {args.split}, seed {args.seed}: "
+    schedule = f"schedule {schedule_config.name}" if schedule_config else f"seed {seed}"
+    print(f"{args.model} on Household{args.household} {args.split}, {schedule}: "
           f"{len(result.days)} day(s), {len(result.visit_records)} visit(s) including initialization")
     rows = []
     for summary in result.summaries:
@@ -151,9 +177,33 @@ def benchmark(args: argparse.Namespace) -> int:
     widths = [max(len(c), *(len(row[i]) for row in rows)) for i, c in enumerate(columns)]
     for row in (columns, *rows):
         print("  ".join(cell.ljust(w) if i == 0 else cell.rjust(w) for i, (cell, w) in enumerate(zip(row, widths))))
+    if result.schedule is not None:
+        print_schedule_summary(result.schedule)
     if args.output:
-        print(f"wrote {args.output}/visit_records.json, evaluation_rows.json, summaries.json")
+        extra = ", schedule.json" if result.schedule is not None else ""
+        print(f"wrote {args.output}/visit_records.json, evaluation_rows.json, summaries.json{extra}")
     return 0
+
+
+def print_schedule_summary(schedule: dict) -> None:
+    """Quota, shortfall, gap distribution and diagnostic groups of a curated schedule."""
+    summary = schedule["summary"]
+    print()
+    print(f"curated schedule: {summary['scored_visits']} of {summary['target_scored_visits']} scored visits"
+          + (f" (short by {summary['shortfall']})" if summary["shortfall"] else ""))
+    for bucket in summary["buckets"]:
+        short = summary["bucket_shortfall"][bucket]
+        print(f"  {bucket:>2} away: {summary['bucket_achieved'][bucket]:>3} of {summary['bucket_targets'][bucket]:>3}"
+              f"  ({summary['eligible_candidates'][bucket]} eligible starts)" + (f"  short by {short}" if short else ""))
+    gaps = summary["gaps"]
+    if gaps["count"]:
+        bins = ", ".join(f"{label}: {n}" for label, n in gaps["bins_minutes"].items())
+        print(f"  same-day gaps (min): {gaps['count']} gaps, min {gaps['min']:g}, median {gaps['median']:g}, "
+              f"max {gaps['max']:g}  [{bins}]")
+    groups = ", ".join(f"{label.lower()}: {summary['groups'][g]}" for g, label in summary["group_labels"].items())
+    print(f"  groups: {groups}")
+    print(f"  visits that exposed one away object while another stayed hidden: "
+          f"{summary['exposed_one_while_another_hidden']}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -175,11 +225,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=sample_sessions)
 
     p = commands.add_parser("benchmark", help="replay a household's days through a model and score it")
-    p.add_argument("--dataset", choices=DATASETS, default="homer-plus")
-    p.add_argument("--household", default="A", help="household letter (default: A)")
-    p.add_argument("--split", choices=("train", "test"), default="test")
+    p.add_argument("--dataset", choices=DATASETS, help="dataset (default: homer-plus)")
+    p.add_argument("--household", help="household letter (default: A, or the schedule config's)")
+    p.add_argument("--split", choices=("train", "test"), help="split (default: test, or the schedule config's)")
     p.add_argument("--model", choices=sorted(MODELS), default="last-seen")
-    p.add_argument("--seed", type=int, default=0, help="seed for the visit plans (default: 0)")
+    p.add_argument("--seed", type=int, help="seed for the room-based visit plans (default: 0)")
+    p.add_argument("--schedule-config", metavar="PATH",
+                   help="use the curated planner with this JSON config (e.g. configs/homer_b_curated.json) "
+                        "instead of the room-based schedule")
     p.add_argument("--max-days", type=int, help="use only the first N days")
     p.add_argument("--move-threshold", type=float, default=0.1,
                    help="displacement in meters that counts as a move (default: 0.1)")

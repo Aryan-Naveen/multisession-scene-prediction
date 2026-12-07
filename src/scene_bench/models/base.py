@@ -15,7 +15,7 @@ class ScenePredictionModel(Protocol):
     """
 
     def observe(self, session: Session) -> None:
-        """Update the model with the objects seen on one visit."""
+        """Update the model with one visit: its coverage (inspected rooms and patches) and the objects seen."""
         ...
 
     def predict(
