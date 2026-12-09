@@ -13,6 +13,7 @@ def generate_visit_plan(
     room_ids: Sequence[str],
     seed: int,
     full_visit_probability: float = 0.2,
+    full_first_visit: bool = False,
 ) -> tuple[tuple[float, tuple[str, ...]], ...]:
     """Schedule visits at fixed intervals and sample rooms for each visit.
 
@@ -22,7 +23,9 @@ def generate_visit_plan(
 
     Each visit independently has a chance of covering every room. Partial
     visits sample a nonempty proper subset. A one-room scene always has
-    full coverage. Supply the known room IDs in a consistent order.
+    full coverage. Set full_first_visit to make the first visit cover every
+    room regardless of that chance; later visits are unchanged for a given
+    seed. Supply the known room IDs in a consistent order.
     """
     rng = Random(seed)
     first_arrival_minutes = rng.randint(8 * 60, 10 * 60)
@@ -49,6 +52,9 @@ def generate_visit_plan(
         if len(rooms) > 1 and rng.random() >= full_visit_probability:
             room_count = rng.randint(1, len(rooms) - 1)
             inspected_room_ids = tuple(rng.sample(rooms, room_count))
+        if full_first_visit and index == 0:
+            # Override after drawing, so later visits match the unforced plan.
+            inspected_room_ids = rooms
         visit_plan.append((arrival, inspected_room_ids))
     return tuple(visit_plan)
 
