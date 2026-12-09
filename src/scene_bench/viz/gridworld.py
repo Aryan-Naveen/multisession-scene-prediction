@@ -309,12 +309,8 @@ def scene_svg(
 HIT = "#2e8540"
 MISS = "#c8423b"
 MODEL_COLORS = ("#257de0", "#f47230", "#00b894", "#f2a600")  # Categorical slots 1-4, in fixed order.
-# Oracles are drawn in inks, not series hues, and told apart by dash pattern and direct labels.
-REFERENCE_STYLE = {
-    "knows-mood": ("#2f3a3a", "7 4"),
-    "infers-mood": ("#6f7a73", "2 3"),
-    "mood-blind": ("#a39e90", "9 3 2 3"),
-}
+# The oracle is drawn in ink, not a series hue, dashed and directly labelled.
+REFERENCE_STYLE = {"knows-mood": ("#2f3a3a", "7 4")}
 PHASES = ("posterior", "prior")
 
 
@@ -417,7 +413,7 @@ def render_gridworld_html(
 
     ``results`` maps a model name to the ``Simulation.run()`` output on these
     days; ``references`` does the same for oracles (models.oracles), which are
-    drawn as dashed ceilings. Metrics are recomputed here on movable objects only, since furniture
+    drawn as a dashed ceiling. Metrics are recomputed here on movable objects only, since furniture
     never moves. ``hit_radius_m`` and ``move_threshold_m`` default to the
     benchmark's; a hit radius below half a cell scores the exact cell.
     Keys: left/right step, space plays. The URL hash ``#N/model/phase/tab``
@@ -869,13 +865,10 @@ function chartNote() {
   let text = mode === 'cum'
     ? 'Cumulative: each point pools every scored visit up to it, so visits with nothing to score add nothing. '
     : 'Per visit: gaps are visits with nothing to score (e.g. every object seen). ';
-  text += 'Dashed lines are oracles that read the generative model: "knows the mood" is the ceiling for any model; ' +
-          '"best mood-blind guess" is the ceiling for any model that does not infer the mood (the histogram converges ' +
-          'to it); "infers mood from the visit" uses Bayes over the moods given what this visit saw, so it only pulls ' +
-          'ahead after the visit. ';
+  text += 'The dashed line is the oracle: it is told the true mood and guesses the most likely cells under it, so ' +
+          'it is the ceiling for any model. ';
   if (e && metric !== 'f1')
-    text += `Expected ${metric === 'hit1' ? 'Hit@1' : 'Hit@3'} over all objects: knows the mood ${pct(e['knows-mood'][metric])}, ` +
-            `best mood-blind ${pct(e['mood-blind'][metric])}. `;
+    text += `Its expected ${metric === 'hit1' ? 'Hit@1' : 'Hit@3'} over all objects is ${pct(e['knows-mood'][metric])}. `;
   if (metric === 'f1') text += 'Movement F1 saturates whenever objects move at most visits: read it with Hit@K.';
   $('c-note').textContent = text;
 }
@@ -893,7 +886,7 @@ function refreshPanels() {
     $('m-title').textContent = 'Visit 0 is the initialization: not scored. Pooled over all visits:';
     metricsTable(m => D.pooled[m][phase]);
   }
-  $('m-note').textContent = `Grey columns are oracles (see the chart below). Movement: an object counts as moved when it is more than ${D.moveThreshold} m from where it ` +
+  $('m-note').textContent = `The grey column is the oracle (see the chart below). Movement: an object counts as moved when it is more than ${D.moveThreshold} m from where it ` +
     `was last seen; a model predicts a move when its top guess is. Accuracy: top guess within ${D.hitRadius} m ` +
     `(${D.hitRadius < D.cellM ? 'the exact cell' : 'about ' + Math.round(D.hitRadius / D.cellM) + ' cells away'}). ` +
     `Furniture is not scored. Pooled over all visits: ` +

@@ -75,14 +75,11 @@ probability p (default 0: a fresh draw every visit), so lower p means the scene
 changes regime more often. The experiment scores movable objects only;
 `scene-bench benchmark` also scores furniture.
 
-The experiment also runs three oracles (`src/scene_bench/models/oracles.py`)
-that read the generative model, as ceilings: *knows-mood* (told the true mood:
-nothing beats it), *mood-blind* (best fixed guess: the ceiling for any model
-that does not infer the mood, which the histogram converges to) and
-*infers-mood* (Bayes over moods from what the visit saw; it ignores history,
-so with persistence a history-aware model can beat it before a visit). They
-appear in the table as `[bracketed]` rows, in `report.json` (with closed-form
-`expected` Hit@K), and in the viewer as dashed lines and grey columns. The
+The experiment also runs an oracle (`src/scene_bench/models/oracles.py`),
+*knows-mood*: it is told each visit's true mood and guesses the most likely
+cells under it, so no model can beat it on average. It appears in the table as
+the `[knows-mood]` rows, in `report.json` (with its closed-form `expected`
+Hit@K), and in the viewer as a dashed line and a grey column. The
 viewer's chart is cumulative by default (pooled up to each visit); switch the
 metric (Hit@1, Hit@3, movement F1) or to per-visit values above it.
 

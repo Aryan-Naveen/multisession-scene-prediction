@@ -15,7 +15,7 @@ def pooled():
     spec = load_gridworld_spec(THREE)
     days = load_replay_days(dataset="gridworld", gridworld_config=THREE, max_days=7)
     movable = [o.id for o in spec.objects]
-    models = {"histogram": "histogram", **reference_models(spec, days, 1.0)}
+    models = {"last-seen": "last-seen", "histogram": "histogram", **reference_models(spec, days, 1.0)}
     out = {}
     for name, model in models.items():
         r = evaluate(model, days, scored_objects=movable)
@@ -23,24 +23,15 @@ def pooled():
     return out
 
 
-def test_oracles_order_as_ceilings(pooled):
+def test_oracle_is_a_ceiling_for_the_baselines(pooled):
     for phase in ("prior", "posterior"):
-        assert pooled["knows-mood"][phase]["hit1"] >= pooled["infers-mood"][phase]["hit1"]
-        assert pooled["knows-mood"][phase]["hit1"] > pooled["histogram"][phase]["hit1"]
-    # Before a visit nothing of it is seen, so inferring the mood equals not inferring it.
-    assert pooled["infers-mood"]["prior"] == pooled["mood-blind"]["prior"]
-    assert pooled["infers-mood"]["posterior"]["hit1"] > pooled["mood-blind"]["posterior"]["hit1"]
+        for baseline in ("last-seen", "histogram"):
+            assert pooled["knows-mood"][phase]["hit1"] > pooled[baseline][phase]["hit1"]
 
 
-def test_realized_oracles_match_closed_form(pooled):
-    expected = expected_hit_rates(load_gridworld_spec(THREE), 1.0)
-    for name in ("knows-mood", "mood-blind"):
-        assert abs(pooled[name]["prior"]["hit1"] - expected[name]["hit1"]) < 0.1
-
-
-def test_one_mood_has_no_gap_to_close():
-    expected = expected_hit_rates(load_gridworld_spec("configs/gridworld/one_mood.json"), 1.0)
-    assert expected["knows-mood"] == expected["mood-blind"]
+def test_realized_oracle_matches_closed_form(pooled):
+    expected = expected_hit_rates(load_gridworld_spec(THREE), 1.0)["knows-mood"]
+    assert abs(pooled["knows-mood"]["prior"]["hit1"] - expected["hit1"]) < 0.1
 
 
 def test_mood_persistence_keeps_moods():

@@ -230,8 +230,8 @@ def experiment(args: argparse.Namespace) -> int:
     for row in (columns, *rows):
         print("  ".join(cell.ljust(w) if i < 2 else cell.rjust(w) for i, (cell, w) in enumerate(zip(row, widths))))
     e = report["expected"]
-    print(f"[bracketed] rows are oracles. Expected Hit@1 over all objects: knows the mood "
-          f"{e['knows-mood']['hit1']:.0%}, best mood-blind {e['mood-blind']['hit1']:.0%}")
+    print(f"[knows-mood] is the oracle (told the true mood); its expected Hit@1 over all objects is "
+          f"{e['knows-mood']['hit1']:.0%}, Hit@3 {e['knows-mood']['hit3']:.0%}")
     print(f"wrote {out}/ (report.json, dataset.json, viewer.html, one folder per model)")
     return 0
 

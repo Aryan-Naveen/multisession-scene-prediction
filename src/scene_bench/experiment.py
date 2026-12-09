@@ -5,13 +5,13 @@
     settings.json      the settings below, to rerun the experiment
     config.json        a copy of the gridworld spec used
     dataset.json       the generated days: snapshots, moods, sessions with trajectories
-    report.json        pooled metrics per model, oracle and phase; closed-form ceilings; dataset stats
-    <model>/           visit_records.json, evaluation_rows.json, summaries.json (oracles too)
+    report.json        pooled metrics per model, oracle and phase; closed-form ceiling; dataset stats
+    <model>/           visit_records.json, evaluation_rows.json, summaries.json (the oracle too)
     viewer.html        the interactive player (see viz.gridworld)
 
 Only movable objects are scored, in both the saved results and the viewer.
-The oracles (models.oracles) read the generative model, so they bound what
-the baselines, or any model with or without mood inference, can reach.
+The oracle (models.oracles) is told the true mood, so it bounds what any
+model can reach.
 """
 
 from __future__ import annotations

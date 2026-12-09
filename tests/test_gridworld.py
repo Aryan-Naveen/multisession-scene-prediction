@@ -108,5 +108,5 @@ def test_experiment_writes_every_artifact(tmp_path):
         assert (tmp_path / model / "summaries.json").is_file()
     assert report["dataset"]["name"] == "two-moods-simple"
     assert set(report["models"]["histogram"]) == {"prior", "posterior"}
-    assert set(report["references"]) == {"knows-mood", "infers-mood", "mood-blind"}
+    assert set(report["references"]) == {"knows-mood"}
     assert (tmp_path / "knows-mood" / "summaries.json").is_file()
