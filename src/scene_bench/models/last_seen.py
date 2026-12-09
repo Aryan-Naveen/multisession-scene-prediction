@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 
 from ..evaluation.records import LocationCandidate, VisitContext
+from ..protocol.sessions import Session
 
 
 class LastSeenModel:
@@ -12,6 +13,9 @@ class LastSeenModel:
     scores show how much a model gains by anticipating change. Objects never
     seen get no candidates and are scored as abstentions.
     """
+
+    def observe(self, session: Session) -> None:
+        """Nothing to store: the context's last-seen map already holds every observation."""
 
     def predict(self, context: VisitContext) -> Mapping[str, tuple[LocationCandidate, ...]]:
         return {

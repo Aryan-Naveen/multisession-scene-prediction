@@ -1,0 +1,89 @@
+{
+  "settings": {
+    "config": "configs/gridworld/one_mood_extremely_simple.json",
+    "world_seed": 0,
+    "seed": 0,
+    "days": 7,
+    "full_visit_probability": 0.2,
+    "min_coverage": 0.125,
+    "sensor_radius": 1,
+    "models": [
+      "last-seen",
+      "histogram"
+    ],
+    "hit_radius_m": 1.0,
+    "move_threshold_m": 0.1
+  },
+  "dataset": {
+    "name": "two-moods-simple",
+    "days": 7,
+    "visits": 36,
+    "mood_counts": {
+      "A": 36
+    },
+    "mean_coverage": 0.7591145833333334,
+    "full_coverage_visits": 13
+  },
+  "models": {
+    "last-seen": {
+      "prior": {
+        "precision": null,
+        "recall": 0.0,
+        "f1": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 144,
+        "hit1": 0.8857142857142857,
+        "hit3": 0.8857142857142857,
+        "mover_hit1": 0.8611111111111112,
+        "error": 0.5,
+        "n": 175,
+        "movers": 144
+      },
+      "posterior": {
+        "precision": null,
+        "recall": 0.0,
+        "f1": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 32,
+        "hit1": 0.9487179487179487,
+        "hit3": 0.9487179487179487,
+        "mover_hit1": 0.9375,
+        "error": 0.5,
+        "n": 39,
+        "movers": 32
+      }
+    },
+    "histogram": {
+      "prior": {
+        "precision": 0.8727272727272727,
+        "recall": 0.6666666666666666,
+        "f1": 0.7559055118110236,
+        "tp": 96,
+        "fp": 14,
+        "fn": 48,
+        "hit1": 0.9314285714285714,
+        "hit3": 0.9942857142857143,
+        "mover_hit1": 0.9166666666666666,
+        "error": 0.5,
+        "n": 175,
+        "movers": 144
+      },
+      "posterior": {
+        "precision": 0.85,
+        "recall": 0.53125,
+        "f1": 0.6538461538461539,
+        "tp": 17,
+        "fp": 3,
+        "fn": 15,
+        "hit1": 0.9487179487179487,
+        "hit3": 1.0,
+        "mover_hit1": 0.9375,
+        "error": 0.5,
+        "n": 39,
+        "movers": 32
+      }
+    }
+  }
+}

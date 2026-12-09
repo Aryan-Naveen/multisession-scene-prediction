@@ -26,7 +26,8 @@ class Simulation:
     The first session of the first day is a full-map initialization visit: it
     seeds the last-seen map and is not scored. Every later visit is scored
     twice, once before its observations are applied ("prior") and once after
-    ("posterior"). The model, last-seen map and visit index carry across days.
+    ("posterior"); the model's ``observe`` is called in between, and on the
+    initialization visit. The model, last-seen map and visit index carry across days.
     """
 
     def __init__(self, model: ScenePredictionModel, days: Sequence[ReplayDay]) -> None:
@@ -61,12 +62,14 @@ class Simulation:
                 if visit_index == 0:
                     _check_full_map(day, session, snapshot)
                     _apply_observations(last_seen, session, clock, visit_index)
+                    self.model.observe(session)
                     after = _context(day, visit_index, session, clock, last_seen)
                 else:
                     evaluation_rows += _score(
                         day, visit_index, "prior", self.model.predict(before), session, snapshot
                     )
                     _apply_observations(last_seen, session, clock, visit_index)
+                    self.model.observe(session)
                     after = _context(day, visit_index, session, clock, last_seen)
                     evaluation_rows += _score(
                         day, visit_index, "posterior", self.model.predict(after), session, snapshot

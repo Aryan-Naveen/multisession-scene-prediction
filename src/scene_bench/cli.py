@@ -8,7 +8,7 @@ import math
 import sys
 from pathlib import Path
 
-from scene_bench.benchmark import DATASETS, MODELS, load_replay_days, run_benchmark
+from scene_bench.benchmark import DATASETS, MODELS, evaluate, load_replay_days, run_benchmark
 from scene_bench.datasets.gridworld import DEFAULT_CONFIG as DEFAULT_GRIDWORLD_CONFIG
 from scene_bench.datasets.gridworld import load_gridworld_spec
 from scene_bench.datasets.homer import homer_room_ids, load_homer_day
@@ -165,7 +165,7 @@ def benchmark(args: argparse.Namespace) -> int:
 
 
 def render_gridworld(args: argparse.Namespace) -> int:
-    """Write an HTML page of the mood distributions and the generated visits."""
+    """Write an interactive HTML player of the generated visits and each model's predictions."""
     from scene_bench.viz.gridworld import render_gridworld_html
 
     days = load_replay_days(
@@ -180,8 +180,59 @@ def render_gridworld(args: argparse.Namespace) -> int:
     )
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render_gridworld_html(load_gridworld_spec(args.config), days))
-    print(f"wrote {out} ({len(days)} day(s), {sum(len(d.sessions) for d in days)} visit(s))")
+    from scene_bench.models.oracles import reference_models
+
+    spec = load_gridworld_spec(args.config)
+    results = {}
+    for name in args.models:
+        result = evaluate(name, days)
+        results[name] = (result.visit_records, result.evaluation_rows)
+    references = {}
+    for name, model in reference_models(spec, days, args.hit_radius).items():
+        result = evaluate(model, days)
+        references[name] = (result.visit_records, result.evaluation_rows)
+    out.write_text(render_gridworld_html(spec, days, results, references=references, hit_radius_m=args.hit_radius,
+                                         move_threshold_m=args.move_threshold))
+    print(f"wrote {out} ({len(days)} day(s), {sum(len(d.sessions) for d in days)} visit(s), "
+          f"models: {', '.join(args.models)})")
+    return 0
+
+
+def experiment(args: argparse.Namespace) -> int:
+    """Generate gridworld days, run the baselines, and write results, a report and the viewer."""
+    from scene_bench.experiment import GridworldExperiment, run_gridworld_experiment
+
+    settings = GridworldExperiment(
+        config=str(args.config), world_seed=args.world_seed, seed=args.seed, days=args.days,
+        full_visit_probability=args.full_visit_probability, min_coverage=args.min_coverage,
+        sensor_radius=args.sensor_radius, models=tuple(args.models), hit_radius_m=args.hit_radius,
+        move_threshold_m=args.move_threshold,
+    )
+    out = Path(args.out or f"runs/{Path(args.config).stem}-w{args.world_seed}-s{args.seed}")
+    report = run_gridworld_experiment(settings, out)
+
+    data = report["dataset"]
+    print(f"{data['name']}: {data['days']} day(s), {data['visits']} visits, moods {data['mood_counts']}, "
+          f"mean coverage {data['mean_coverage']:.0%} ({data['full_coverage_visits']} full)")
+    print(f"pooled over scored visits; movable objects only; hit radius {args.hit_radius} m")
+
+    def num(value, pct=True) -> str:
+        return "-" if value is None else (f"{value:.0%}" if pct else f"{value:.2f}")
+
+    columns = ("MODEL", "PHASE", "PRECISION", "RECALL", "MOVE F1", "HIT@1", "HIT@3", "MEDIAN ERR", "SCORED")
+    rows = []
+    for model, phases in [*report["models"].items(), *((f"[{n}]", v) for n, v in report["references"].items())]:
+        for phase in ("prior", "posterior"):
+            m = phases[phase]
+            rows.append((model, phase, num(m["precision"]), num(m["recall"]), num(m["f1"]), num(m["hit1"]),
+                         num(m["hit3"]), num(m["error"], pct=False), str(m["n"])))
+    widths = [max(len(c), *(len(r[i]) for r in rows)) for i, c in enumerate(columns)]
+    for row in (columns, *rows):
+        print("  ".join(cell.ljust(w) if i < 2 else cell.rjust(w) for i, (cell, w) in enumerate(zip(row, widths))))
+    e = report["expected"]
+    print(f"[bracketed] rows are oracles. Expected Hit@1 over all objects: knows the mood "
+          f"{e['knows-mood']['hit1']:.0%}, best mood-blind {e['mood-blind']['hit1']:.0%}")
+    print(f"wrote {out}/ (report.json, dataset.json, viewer.html, one folder per model)")
     return 0
 
 
@@ -233,8 +284,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--full-visit-probability", type=float, default=0.2,
                    help="chance that a visit sees every cell (default: 0.2)")
     add_trajectory_options(p)
+    p.add_argument("--models", nargs="+", choices=sorted(MODELS), default=list(MODELS),
+                   help="models whose predictions to show (default: all)")
+    p.add_argument("--hit-radius", type=float, default=1.0,
+                   help="meters within which a top guess counts as correct (default: 1.0; 0.25 = exact cell)")
+    p.add_argument("--move-threshold", type=float, default=0.1,
+                   help="displacement in meters that counts as a move (default: 0.1)")
     p.add_argument("--out", default="outputs/gridworld.html", help="HTML file to write (default: outputs/gridworld.html)")
     p.set_defaults(func=render_gridworld)
+
+    p = commands.add_parser("experiment", help="gridworld end to end: generate days, run baselines, report, render")
+    p.add_argument("--config", default=DEFAULT_GRIDWORLD_CONFIG, help="gridworld spec (default: three_moods.json)")
+    p.add_argument("--world-seed", type=int, default=0, help="seed for moods and placements (default: 0)")
+    p.add_argument("--seed", type=int, default=0, help="seed for visit times and trajectories (default: 0)")
+    p.add_argument("--days", type=int, default=7, help="days to generate (default: 7)")
+    p.add_argument("--full-visit-probability", type=float, default=0.2,
+                   help="chance that a visit sees every cell (default: 0.2)")
+    add_trajectory_options(p)
+    p.add_argument("--models", nargs="+", choices=sorted(MODELS), default=list(MODELS),
+                   help="baselines to run (default: all)")
+    p.add_argument("--hit-radius", type=float, default=1.0,
+                   help="meters within which a top guess counts as correct (default: 1.0; 0.25 = exact cell)")
+    p.add_argument("--move-threshold", type=float, default=0.1,
+                   help="displacement in meters that counts as a move (default: 0.1)")
+    p.add_argument("--out", help="output directory (default: runs/<config>-w<world seed>-s<seed>)")
+    p.set_defaults(func=experiment)
     return parser
 
 

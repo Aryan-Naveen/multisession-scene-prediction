@@ -58,12 +58,48 @@ of it from `--min-coverage` (default 1/8, half a room) to 1. Sessions carry the
 `trajectory` and `visible_cells`; HOMER+ stays room-level.
 
 ```bash
-uv run scene-bench benchmark --dataset gridworld --max-days 7 --world-seed 0
+# End to end: generate days, run every baseline, write report + viewer.
+uv run scene-bench experiment --config configs/gridworld/two_moods_simple.json --days 7
+#   -> runs/two_moods_simple-w0-s0/{report.json, dataset.json, viewer.html, settings.json, config.json, <model>/}
+
+# Or piecewise:
+uv run scene-bench benchmark --dataset gridworld --model histogram --max-days 7 --world-seed 0
 uv run scene-bench render-gridworld --days 3 --out outputs/gridworld.html
 ```
 
+Specs, simplest first, all in the same house: `one_mood.json` (no latent: one
+tight Gaussian per object), `two_moods_simple.json` (two moods, one Gaussian
+each) and `three_moods.json` (three moods, 2–3 blobs per object). A spec's
+optional `"mood_persistence": p` keeps the previous visit's mood with
+probability p (default 0: a fresh draw every visit), so lower p means the scene
+changes regime more often. The experiment scores movable objects only;
+`scene-bench benchmark` also scores furniture.
+
+The experiment also runs three oracles (`src/scene_bench/models/oracles.py`)
+that read the generative model, as ceilings: *knows-mood* (told the true mood:
+nothing beats it), *mood-blind* (best fixed guess: the ceiling for any model
+that does not infer the mood, which the histogram converges to) and
+*infers-mood* (Bayes over moods from what the visit saw; it ignores history,
+so with persistence a history-aware model can beat it before a visit). They
+appear in the table as `[bracketed]` rows, in `report.json` (with closed-form
+`expected` Hit@K), and in the viewer as dashed lines and grey columns. The
+viewer's chart is cumulative by default (pooled up to each visit); switch the
+metric (Hit@1, Hit@3, movement F1) or to per-visit values above it.
+
 The rendered page is a player: drag the slider, click a tick, or use ←/→ and
-space to step or play through the visits; `gridworld.html#5` opens visit 5.
+space to step or play through the visits. The **Predictions** tab overlays each
+model's guesses for the objects a visit did not see (or, before the visit, for
+every object), with movement precision/recall/F1 and Hit@K per visit, pooled
+over the replay, and charted over time; furniture is not scored. The
+**Episode** tab shows the hidden mood, coverage, the mood distributions and
+where objects moved. The hash `#N/model/phase/tab`, e.g.
+`gridworld.html#5/histogram/prior/pred`, opens and tracks a view. `--models`
+picks the models (default: all), `--hit-radius` the Hit@K radius (default 1 m;
+0.25 scores the exact cell).
+
+Models: `last-seen` predicts each object where it was last seen; `histogram`
+(from `feat/visualization`) counts each object's observed positions and ranks
+them by frequency. Both implement `observe(session)` and `predict(context)`.
 
 `--seed` drives the visit plans and trajectories, `--world-seed` the moods and
 placements. To try another placement model, implement `PlacementDistribution`

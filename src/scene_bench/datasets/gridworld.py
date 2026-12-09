@@ -4,8 +4,11 @@ A spec (e.g. ``configs/gridworld/three_moods.json``) fixes the grid, its rooms
 and the doorways between them, a few pieces of fixed furniture, the movable
 objects and the moods. Each mood
 gives every movable object a distribution over grid cells. At every visit a
-mood is drawn independently from the mood weights, then each movable object is
-placed in one cell drawn from that mood's distribution for it. A generated day
+mood is drawn from the mood weights, then each movable object is placed in one
+cell drawn from that mood's distribution for it. With ``mood_persistence`` p, a
+visit instead keeps the previous visit's mood with probability p (across days
+too); p = 0, the default, draws every visit independently. The weights stay the
+long-run share of each mood either way. A generated day
 therefore has one snapshot per visit time.
 
 Coordinates: cell (col, row), col to the right and row downward, as drawn.
@@ -141,6 +144,7 @@ class GridworldSpec:
     objects: tuple[MovableObject, ...]
     moods: tuple[Mood, ...]
     doors: frozenset[frozenset[Cell]] = frozenset()  # Pairs of adjacent cells in different rooms.
+    mood_persistence: float = 0.0  # Chance a visit keeps the previous visit's mood.
     _room_of: Mapping[Cell, str] = field(init=False, repr=False, compare=False)
     _blocked: frozenset[Cell] = field(init=False, repr=False, compare=False)
     _probabilities: Mapping[tuple[str, str], tuple[float, ...]] = field(init=False, repr=False, compare=False)
@@ -170,6 +174,8 @@ class GridworldSpec:
             raise ValueError("Object ids must be distinct.")
         if not self.moods or any(mood.weight <= 0 for mood in self.moods):
             raise ValueError("Supply at least one mood, each with a positive weight.")
+        if not 0 <= self.mood_persistence < 1:
+            raise ValueError("Mood persistence must be in [0, 1).")
 
         probabilities = {}
         for mood in self.moods:
@@ -240,11 +246,13 @@ def generate_gridworld_day(
     scene_id: str,
     visit_times: Sequence[float],
     seed: int,
+    previous_mood: str | None = None,
 ) -> GridworldDay:
     """Draw a mood and a placement of every movable object at each visit time.
 
     Pass the visit times in chronological order. Fixed objects appear in every
-    snapshot at the same position.
+    snapshot at the same position. ``previous_mood`` is the mood of the visit
+    before this day's first, for ``mood_persistence``.
     """
     if not visit_times:
         raise ValueError("Supply at least one visit time.")
@@ -265,7 +273,11 @@ def generate_gridworld_day(
 
     snapshots, moods = [], []
     for time_minutes in visit_times:
-        mood = rng.choices(mood_ids, weights=mood_weights)[0]
+        if previous_mood is not None and spec.mood_persistence > 0 and rng.random() < spec.mood_persistence:
+            mood = previous_mood
+        else:
+            mood = rng.choices(mood_ids, weights=mood_weights)[0]
+        previous_mood = mood
         placed = []
         for obj in spec.objects:
             col, row = rng.choices(cells, weights=spec.cell_probabilities(mood, obj.id))[0]
@@ -332,6 +344,7 @@ def load_gridworld_spec(path: str | Path = DEFAULT_CONFIG) -> GridworldSpec:
         ),
         objects=tuple(MovableObject(o["id"], o.get("label", o["id"])) for o in raw["objects"]),
         doors=frozenset(frozenset(tuple(c) for c in door) for door in raw.get("doors", ())),
+        mood_persistence=float(raw.get("mood_persistence", 0.0)),
         moods=tuple(
             Mood(
                 id=m["id"],

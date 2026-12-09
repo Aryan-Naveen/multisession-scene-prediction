@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
 from random import Random
@@ -15,13 +15,17 @@ from .evaluation.metrics import VisitSummary, summarize_visits
 from .evaluation.records import EvaluationRow, ReplayDay, VisitRecord
 from .evaluation.simulate import Simulation
 from .models.base import ScenePredictionModel
+from .models.histogram import HistogramModel
 from .models.last_seen import LastSeenModel
 from .protocol.sampler import generate_sessions, generate_visit_plan
 from .protocol.trajectory import generate_trajectory_plan, generate_trajectory_sessions
 
 DATASETS = ("homer-plus", "gridworld")
 GRIDWORLD_DAYS = 7  # Days generated when max_days is not given.
-MODELS: dict[str, Callable[[], ScenePredictionModel]] = {"last-seen": LastSeenModel}
+MODELS: dict[str, Callable[[], ScenePredictionModel]] = {
+    "last-seen": LastSeenModel,
+    "histogram": HistogramModel,
+}
 
 
 @dataclass(frozen=True)
@@ -92,7 +96,7 @@ def _homer_days(household, split, plan_seeds, max_days, full_visit_probability) 
 def _gridworld_days(spec, plan_seeds, world_seeds, num_days, plan_options) -> tuple[ReplayDay, ...]:
     if num_days < 1:
         raise ValueError("Generate at least one gridworld day.")
-    days = []
+    days, previous_mood = [], None
     for day_index in range(num_days):
         # The plan comes first: the world is sampled at the planned visit times.
         plan = generate_trajectory_plan(
@@ -103,7 +107,9 @@ def _gridworld_days(spec, plan_seeds, world_seeds, num_days, plan_options) -> tu
             scene_id=f"gridworld/{spec.name}/{day_index:03d}",
             visit_times=[visit.time_minutes for visit in plan],
             seed=world_seeds.getrandbits(32),
+            previous_mood=previous_mood,
         )
+        previous_mood = generated.moods[-1]
         timeline = generated.timeline
         days.append(
             ReplayDay(
@@ -114,20 +120,48 @@ def _gridworld_days(spec, plan_seeds, world_seeds, num_days, plan_options) -> tu
     return tuple(days)
 
 
+def evaluate(
+    model: str | ScenePredictionModel,
+    days: Sequence[ReplayDay],
+    *,
+    move_threshold_m: float = 0.1,
+    hit_radius_m: float = 1.0,
+    scored_objects: Collection[str] | None = None,
+) -> BenchmarkResult:
+    """Replay already-loaded days through a model and summarize.
+
+    Give a registered name for a fresh instance, or a model object (e.g. an
+    oracle that needs the world spec). With ``scored_objects``, only those
+    objects' rows are kept and scored (e.g. a gridworld's movable objects).
+    """
+    if isinstance(model, str):
+        if model not in MODELS:
+            raise ValueError(f"Unknown model {model!r}. Choose from {', '.join(MODELS)}.")
+        model = MODELS[model]()
+    visit_records, evaluation_rows = Simulation(model, days).run()
+    if scored_objects is not None:
+        keep = set(scored_objects)
+        evaluation_rows = [row for row in evaluation_rows if row.object_id in keep]
+    summaries = summarize_visits(
+        visit_records, evaluation_rows, move_threshold_m=move_threshold_m, hit_radius_m=hit_radius_m
+    )
+    return BenchmarkResult(tuple(days), visit_records, evaluation_rows, summaries)
+
+
 def run_benchmark(
     *,
     model: str = "last-seen",
     move_threshold_m: float = 0.1,
+    hit_radius_m: float = 1.0,
     output_dir: str | Path | None = None,
     **day_options,
 ) -> BenchmarkResult:
     """Replay the days through a fresh model, summarize, and optionally save the raw output."""
     if model not in MODELS:
         raise ValueError(f"Unknown model {model!r}. Choose from {', '.join(MODELS)}.")
-    days = load_replay_days(**day_options)
-    visit_records, evaluation_rows = Simulation(MODELS[model](), days).run()
-    summaries = summarize_visits(visit_records, evaluation_rows, move_threshold_m=move_threshold_m)
-    result = BenchmarkResult(days, visit_records, evaluation_rows, summaries)
+    result = evaluate(
+        model, load_replay_days(**day_options), move_threshold_m=move_threshold_m, hit_radius_m=hit_radius_m
+    )
     if output_dir is not None:
         save_result(result, output_dir)
     return result

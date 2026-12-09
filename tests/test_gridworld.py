@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from scene_bench.benchmark import load_replay_days, run_benchmark
+from scene_bench.benchmark import evaluate, load_replay_days, run_benchmark
 from scene_bench.datasets.gridworld import (
     GaussianComponent,
     GaussianMixture,
@@ -16,7 +16,7 @@ from scene_bench.datasets.gridworld import (
     generate_gridworld_day,
     load_gridworld_spec,
 )
-from scene_bench.viz.gridworld import render_gridworld_html
+from scene_bench.viz.gridworld import prediction_layer, render_gridworld_html
 
 
 @pytest.fixture(scope="module")
@@ -74,5 +74,39 @@ def test_world_seed_changes_world_but_not_visit_plan():
 
 
 def test_render_html(spec):
-    html = render_gridworld_html(spec, load_replay_days(dataset="gridworld", max_days=1))
-    assert html.startswith("<!DOCTYPE html>") and html.count("<svg") > 1
+    days = load_replay_days(dataset="gridworld", max_days=2)
+    results = {}
+    for model in ("last-seen", "histogram"):
+        result = evaluate(model, days)
+        results[model] = (result.visit_records, result.evaluation_rows)
+    html = render_gridworld_html(spec, days, results)
+    assert html.startswith("<!DOCTYPE html>") and "__" not in html.split("<script>")[0]
+    assert html.count('class="frame"') == sum(len(d.sessions) for d in days)
+    for model in results:
+        assert f'data-key="{model}|posterior"' in html and f'data-key="{model}|prior"' in html
+
+
+def test_prediction_layer_skips_objects_seen_this_visit(spec):
+    days = load_replay_days(dataset="gridworld", max_days=2)
+    rows = [r for r in evaluate("last-seen", days).evaluation_rows if r.phase == "posterior"]
+    visit = next(v for v in {r.visit_index for r in rows} if any(r.observed_this_visit for r in rows if r.visit_index == v))
+    visit_rows = [r for r in rows if r.visit_index == visit]
+    movable = {o.id for o in spec.objects}
+    unseen = [r for r in visit_rows if r.object_id in movable and not r.observed_this_visit]
+    layer = prediction_layer(spec, visit_rows, phase="posterior", hit_radius_m=1.0, cell=20, key="k")
+    assert layer.count("predicted here") == len(unseen)
+
+
+def test_experiment_writes_every_artifact(tmp_path):
+    from scene_bench.experiment import GridworldExperiment, run_gridworld_experiment
+
+    config = "configs/gridworld/two_moods_simple.json"
+    report = run_gridworld_experiment(GridworldExperiment(config=config, days=2), tmp_path)
+    for name in ("settings.json", "config.json", "dataset.json", "report.json", "viewer.html"):
+        assert (tmp_path / name).is_file()
+    for model in report["models"]:
+        assert (tmp_path / model / "summaries.json").is_file()
+    assert report["dataset"]["name"] == "two-moods-simple"
+    assert set(report["models"]["histogram"]) == {"prior", "posterior"}
+    assert set(report["references"]) == {"knows-mood", "infers-mood", "mood-blind"}
+    assert (tmp_path / "knows-mood" / "summaries.json").is_file()
