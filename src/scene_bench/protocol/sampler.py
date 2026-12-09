@@ -1,11 +1,24 @@
 """Plan visits and generate partial observations from scene timelines."""
 
 from collections.abc import Iterable, Sequence
-from math import floor, isfinite
+from math import floor
 from random import Random
 
 from ..datasets.timeline import SceneTimeline
 from .sessions import Session
+
+
+def visit_times(rng: Random) -> tuple[float, ...]:
+    """Arrival times at a fixed interval, drawn from ``rng``.
+
+    The first arrival is drawn from 08:00–10:00, the inclusive cutoff from
+    18:00–20:00, and the interval from 90–150 minutes.
+    """
+    first_arrival_minutes = rng.randint(8 * 60, 10 * 60)
+    last_arrival_minutes = rng.randint(18 * 60, 20 * 60)
+    interval_minutes = rng.randint(90, 150)
+    visit_count = floor((last_arrival_minutes - first_arrival_minutes) / interval_minutes) + 1
+    return tuple(first_arrival_minutes + i * interval_minutes for i in range(visit_count))
 
 
 def generate_visit_plan(
@@ -15,11 +28,7 @@ def generate_visit_plan(
     full_visit_probability: float = 0.2,
     full_first_visit: bool = False,
 ) -> tuple[tuple[float, tuple[str, ...]], ...]:
-    """Schedule visits at fixed intervals and sample rooms for each visit.
-
-    Missing schedule values are drawn once per plan: the first arrival from
-    08:00–10:00, the inclusive cutoff from 18:00–20:00, and the interval
-    from 90–150 minutes. Supply exact values to override those draws.
+    """Schedule visits with ``visit_times`` and sample rooms for each visit.
 
     Each visit independently has a chance of covering every room. Partial
     visits sample a nonempty proper subset. A one-room scene always has
@@ -28,14 +37,7 @@ def generate_visit_plan(
     seed. Supply the known room IDs in a consistent order.
     """
     rng = Random(seed)
-    first_arrival_minutes = rng.randint(8 * 60, 10 * 60)
-    last_arrival_minutes = rng.randint(18 * 60, 20 * 60)
-    interval_minutes = rng.randint(90, 150)
-
-    if not isfinite(first_arrival_minutes) or not isfinite(last_arrival_minutes):
-        raise ValueError("Arrival bounds must be finite.")
-    if not isfinite(interval_minutes) or interval_minutes <= 0:
-        raise ValueError("Arrival interval must be finite and positive.")
+    arrivals = visit_times(rng)
     if not 0 <= full_visit_probability <= 1:
         raise ValueError("Full visit probability must be between zero and one.")
 
@@ -43,11 +45,8 @@ def generate_visit_plan(
     if not rooms or len(set(rooms)) != len(rooms):
         raise ValueError("Supply a nonempty list of distinct room IDs.")
 
-    span_minutes = last_arrival_minutes - first_arrival_minutes
-    visit_count = floor(span_minutes / interval_minutes) + 1
     visit_plan: list[tuple[float, tuple[str, ...]]] = []
-    for index in range(visit_count):
-        arrival = first_arrival_minutes + index * interval_minutes
+    for index, arrival in enumerate(arrivals):
         inspected_room_ids = rooms
         if len(rooms) > 1 and rng.random() >= full_visit_probability:
             room_count = rng.randint(1, len(rooms) - 1)

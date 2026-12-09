@@ -8,7 +8,9 @@ import math
 import sys
 from pathlib import Path
 
-from scene_bench.benchmark import DATASETS, MODELS, run_benchmark
+from scene_bench.benchmark import DATASETS, MODELS, load_replay_days, run_benchmark
+from scene_bench.datasets.gridworld import DEFAULT_CONFIG as DEFAULT_GRIDWORLD_CONFIG
+from scene_bench.datasets.gridworld import load_gridworld_spec
 from scene_bench.datasets.homer import homer_room_ids, load_homer_day
 from scene_bench.protocol.sampler import generate_sessions, generate_visit_plan
 
@@ -125,6 +127,10 @@ def benchmark(args: argparse.Namespace) -> int:
         dataset=args.dataset,
         household=args.household,
         split=args.split,
+        gridworld_config=args.config,
+        world_seed=args.world_seed,
+        min_coverage=args.min_coverage,
+        sensor_radius=args.sensor_radius,
         model=args.model,
         seed=args.seed,
         max_days=args.max_days,
@@ -136,7 +142,9 @@ def benchmark(args: argparse.Namespace) -> int:
         return "-" if value is None else f"{value:.2f}"
 
     columns = ("DAY", "VISIT", "TIME", "PHASE", "COVERAGE", "MOVE F1", "MOVER ERR", "MOVER HIT@3", "MOVERS")
-    print(f"{args.model} on Household{args.household} {args.split}, seed {args.seed}: "
+    source = (f"gridworld {Path(args.config).stem}, world seed {args.world_seed}" if args.dataset == "gridworld"
+              else f"Household{args.household} {args.split}")
+    print(f"{args.model} on {source}, seed {args.seed}: "
           f"{len(result.days)} day(s), {len(result.visit_records)} visit(s) including initialization")
     rows = []
     for summary in result.summaries:
@@ -154,6 +162,34 @@ def benchmark(args: argparse.Namespace) -> int:
     if args.output:
         print(f"wrote {args.output}/visit_records.json, evaluation_rows.json, summaries.json")
     return 0
+
+
+def render_gridworld(args: argparse.Namespace) -> int:
+    """Write an HTML page of the mood distributions and the generated visits."""
+    from scene_bench.viz.gridworld import render_gridworld_html
+
+    days = load_replay_days(
+        dataset="gridworld",
+        gridworld_config=args.config,
+        world_seed=args.world_seed,
+        seed=args.seed,
+        max_days=args.days,
+        full_visit_probability=args.full_visit_probability,
+        min_coverage=args.min_coverage,
+        sensor_radius=args.sensor_radius,
+    )
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(render_gridworld_html(load_gridworld_spec(args.config), days))
+    print(f"wrote {out} ({len(days)} day(s), {sum(len(d.sessions) for d in days)} visit(s))")
+    return 0
+
+
+def add_trajectory_options(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--min-coverage", type=float, default=0.125,
+                   help="gridworld: least fraction of cells a partial visit sees (default: 0.125, half a room)")
+    p.add_argument("--sensor-radius", type=int, default=1,
+                   help="gridworld: cells seen around the robot, within its room (default: 1)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -176,15 +212,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = commands.add_parser("benchmark", help="replay a household's days through a model and score it")
     p.add_argument("--dataset", choices=DATASETS, default="homer-plus")
-    p.add_argument("--household", default="A", help="household letter (default: A)")
-    p.add_argument("--split", choices=("train", "test"), default="test")
+    p.add_argument("--household", default="A", help="household letter, homer-plus only (default: A)")
+    p.add_argument("--split", choices=("train", "test"), default="test", help="homer-plus only")
+    p.add_argument("--config", default=DEFAULT_GRIDWORLD_CONFIG, help="gridworld spec (default: three_moods.json)")
+    p.add_argument("--world-seed", type=int, default=0, help="seed for gridworld moods and placements (default: 0)")
+    add_trajectory_options(p)
     p.add_argument("--model", choices=sorted(MODELS), default="last-seen")
     p.add_argument("--seed", type=int, default=0, help="seed for the visit plans (default: 0)")
-    p.add_argument("--max-days", type=int, help="use only the first N days")
+    p.add_argument("--max-days", type=int, help="use only the first N days (gridworld: generate N, default 7)")
     p.add_argument("--move-threshold", type=float, default=0.1,
                    help="displacement in meters that counts as a move (default: 0.1)")
     p.add_argument("--output", metavar="DIR", help="write visit records, evaluation rows and summaries to DIR")
     p.set_defaults(func=benchmark)
+
+    p = commands.add_parser("render-gridworld", help="draw a gridworld's moods and generated visits as HTML")
+    p.add_argument("--config", default=DEFAULT_GRIDWORLD_CONFIG, help="gridworld spec (default: three_moods.json)")
+    p.add_argument("--world-seed", type=int, default=0, help="seed for moods and placements (default: 0)")
+    p.add_argument("--seed", type=int, default=0, help="seed for the visit plans (default: 0)")
+    p.add_argument("--days", type=int, default=2, help="days to generate (default: 2)")
+    p.add_argument("--full-visit-probability", type=float, default=0.2,
+                   help="chance that a visit sees every cell (default: 0.2)")
+    add_trajectory_options(p)
+    p.add_argument("--out", default="outputs/gridworld.html", help="HTML file to write (default: outputs/gridworld.html)")
+    p.set_defaults(func=render_gridworld)
     return parser
 
 

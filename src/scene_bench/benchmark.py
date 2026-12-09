@@ -8,6 +8,8 @@ from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
 from random import Random
 
+from .datasets.gridworld import DEFAULT_CONFIG as DEFAULT_GRIDWORLD_CONFIG
+from .datasets.gridworld import generate_gridworld_day, load_gridworld_spec
 from .datasets.homer import homer_day_paths, homer_room_ids, load_homer_day
 from .evaluation.metrics import VisitSummary, summarize_visits
 from .evaluation.records import EvaluationRow, ReplayDay, VisitRecord
@@ -15,8 +17,10 @@ from .evaluation.simulate import Simulation
 from .models.base import ScenePredictionModel
 from .models.last_seen import LastSeenModel
 from .protocol.sampler import generate_sessions, generate_visit_plan
+from .protocol.trajectory import generate_trajectory_plan, generate_trajectory_sessions
 
-DATASETS = ("homer-plus",)
+DATASETS = ("homer-plus", "gridworld")
+GRIDWORLD_DAYS = 7  # Days generated when max_days is not given.
 MODELS: dict[str, Callable[[], ScenePredictionModel]] = {"last-seen": LastSeenModel}
 
 
@@ -33,33 +37,78 @@ def load_replay_days(
     dataset: str = "homer-plus",
     household: str = "A",
     split: str = "test",
+    gridworld_config: str | Path = DEFAULT_GRIDWORLD_CONFIG,
+    world_seed: int = 0,
     seed: int = 0,
     max_days: int | None = None,
     full_visit_probability: float = 0.2,
+    min_coverage: float = 0.125,
+    sensor_radius: int = 1,
 ) -> tuple[ReplayDay, ...]:
-    """Load days in order and sample their sessions. Depends only on the data and seed, never the model."""
-    if dataset not in DATASETS:
-        raise ValueError(f"Unknown dataset {dataset!r}. Choose from {', '.join(DATASETS)}.")
+    """Load or generate days in order and sample their sessions.
+
+    Depends only on the data and seeds, never the model. ``seed`` drives the
+    visit plans. HOMER+ days come from disk (``household``, ``split``).
+    Gridworld days are generated from ``gridworld_config`` and ``world_seed``:
+    ``max_days`` of them (default GRIDWORLD_DAYS), with a mood and placement
+    drawn at each planned visit; each day's ``metadata["moods"]`` lists them.
+    Gridworld visits walk cell trajectories (see protocol.trajectory) that see
+    all of the grid with probability ``full_visit_probability`` and otherwise
+    a uniform fraction from ``min_coverage`` to 1; HOMER+ visits inspect rooms.
+    """
+    if dataset == "homer-plus":
+        return _homer_days(household, split, Random(seed), max_days, full_visit_probability)
+    if dataset == "gridworld":
+        return _gridworld_days(
+            load_gridworld_spec(gridworld_config), Random(seed), Random(world_seed),
+            GRIDWORLD_DAYS if max_days is None else max_days,
+            dict(full_visit_probability=full_visit_probability, min_coverage=min_coverage,
+                 sensor_radius=sensor_radius),
+        )
+    raise ValueError(f"Unknown dataset {dataset!r}. Choose from {', '.join(DATASETS)}.")
+
+
+def _visit_plan(room_ids, plan_seeds: Random, day_index: int, full_visit_probability: float):
+    return generate_visit_plan(
+        room_ids=room_ids,
+        seed=plan_seeds.getrandbits(32),
+        full_visit_probability=full_visit_probability,
+        full_first_visit=day_index == 0,  # The replay's initialization visit.
+    )
+
+
+def _homer_days(household, split, plan_seeds, max_days, full_visit_probability) -> tuple[ReplayDay, ...]:
     paths = homer_day_paths(f"Household{household}", split)[:max_days]
     if not paths:
         raise ValueError(f"No days found for household {household!r}, split {split!r}.")
-
-    day_seeds = Random(seed)
     days = []
     for day_index, path in enumerate(paths):
         timeline = load_homer_day(path)
-        plan = generate_visit_plan(
-            room_ids=homer_room_ids(path),
-            seed=day_seeds.getrandbits(32),
-            full_visit_probability=full_visit_probability,
-            full_first_visit=day_index == 0,  # The replay's initialization visit.
+        plan = _visit_plan(homer_room_ids(path), plan_seeds, day_index, full_visit_probability)
+        days.append(ReplayDay(timeline.scene_id, day_index, timeline, generate_sessions(timeline, plan)))
+    return tuple(days)
+
+
+def _gridworld_days(spec, plan_seeds, world_seeds, num_days, plan_options) -> tuple[ReplayDay, ...]:
+    if num_days < 1:
+        raise ValueError("Generate at least one gridworld day.")
+    days = []
+    for day_index in range(num_days):
+        # The plan comes first: the world is sampled at the planned visit times.
+        plan = generate_trajectory_plan(
+            spec, seed=plan_seeds.getrandbits(32), full_first_visit=day_index == 0, **plan_options
         )
+        generated = generate_gridworld_day(
+            spec,
+            scene_id=f"gridworld/{spec.name}/{day_index:03d}",
+            visit_times=[visit.time_minutes for visit in plan],
+            seed=world_seeds.getrandbits(32),
+        )
+        timeline = generated.timeline
         days.append(
             ReplayDay(
-                day_id=timeline.scene_id,
-                day_index=day_index,
-                timeline=timeline,
-                sessions=generate_sessions(timeline, plan),
+                timeline.scene_id, day_index, timeline, generate_trajectory_sessions(spec, timeline, plan),
+                metadata={"moods": generated.moods, "coverage": tuple(visit.coverage for visit in plan)},
             )
         )
     return tuple(days)

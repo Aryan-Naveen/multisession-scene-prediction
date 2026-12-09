@@ -1,7 +1,7 @@
 """Records produced while replaying sessions and scoring predictions."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from ..datasets.timeline import Object, SceneTimeline
@@ -16,6 +16,8 @@ class ReplayDay:
     day_index: int
     timeline: SceneTimeline
     sessions: tuple[Session, ...]
+    # Ground truth the model never sees, e.g. {"moods": ...} for a gridworld day.
+    metadata: Mapping[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
