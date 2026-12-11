@@ -8,7 +8,8 @@
   "sensor_radius": 1,
   "models": [
     "last-seen",
-    "histogram"
+    "histogram",
+    "latent-map"
   ],
   "hit_radius_m": 1.0,
   "move_threshold_m": 0.1
