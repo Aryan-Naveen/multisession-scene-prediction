@@ -18,7 +18,7 @@ def pooled():
     models = {"last-seen": "last-seen", "histogram": "histogram", **reference_models(spec, days, 1.0)}
     out = {}
     for name, model in models.items():
-        r = evaluate(model, days, scored_objects=movable)
+        r = evaluate(model, days, scored_objects=movable, spec=spec)
         out[name] = {ph: pool_visits(r.summaries, r.evaluation_rows, ph) for ph in ("prior", "posterior")}
     return out
 

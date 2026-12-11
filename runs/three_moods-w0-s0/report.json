@@ -48,7 +48,98 @@
         "mover_hit1": 0.06976744186046512,
         "error": 4.47213595499958,
         "n": 175,
-        "movers": 172
+        "movers": 172,
+        "hit5": 0.08571428571428572,
+        "error_mean": 4.075859684661401,
+        "coverage": 1.0,
+        "nll": {
+          "examples": 175,
+          "objects": 175,
+          "finite_examples": 0,
+          "finite_objects": 0,
+          "finite_sum": 0.0,
+          "infinite": 0,
+          "unsupported": 175,
+          "invalid": 0,
+          "status": "unsupported",
+          "mean": null
+        },
+        "joint": {
+          "joint": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 21,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "factorized": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 21,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "gain": {
+            "pairs": 21,
+            "objects": 49,
+            "finite_pairs": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 21,
+            "finite_mean": null
+          }
+        },
+        "joint_multi": {
+          "joint": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 16,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "factorized": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 16,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "gain": {
+            "pairs": 16,
+            "objects": 44,
+            "finite_pairs": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 16,
+            "finite_mean": null
+          }
+        }
       },
       "posterior": {
         "precision": null,
@@ -62,7 +153,156 @@
         "mover_hit1": 0.08163265306122448,
         "error": 5.024937810560445,
         "n": 49,
-        "movers": 49
+        "movers": 49,
+        "hit5": 0.08163265306122448,
+        "error_mean": 4.379644687578643,
+        "coverage": 1.0,
+        "nll": {
+          "examples": 49,
+          "objects": 49,
+          "finite_examples": 0,
+          "finite_objects": 0,
+          "finite_sum": 0.0,
+          "infinite": 0,
+          "unsupported": 49,
+          "invalid": 0,
+          "status": "unsupported",
+          "mean": null
+        },
+        "joint": {
+          "joint": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 21,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "factorized": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 21,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "gain": {
+            "pairs": 21,
+            "objects": 49,
+            "finite_pairs": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 21,
+            "finite_mean": null
+          }
+        },
+        "joint_multi": {
+          "joint": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 16,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "factorized": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 16,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "gain": {
+            "pairs": 16,
+            "objects": 44,
+            "finite_pairs": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 16,
+            "finite_mean": null
+          }
+        }
+      },
+      "update": {
+        "paired": 49,
+        "visits": 21,
+        "hit1_net": 0,
+        "hit1_delta": 0.0,
+        "hit3_net": 0,
+        "hit3_delta": 0.0,
+        "hit5_net": 0,
+        "hit5_delta": 0.0,
+        "prior_nll": {
+          "examples": 49,
+          "objects": 49,
+          "finite_examples": 0,
+          "finite_objects": 0,
+          "finite_sum": 0.0,
+          "infinite": 0,
+          "unsupported": 49,
+          "invalid": 0,
+          "status": "unsupported",
+          "mean": null
+        },
+        "posterior_nll": {
+          "examples": 49,
+          "objects": 49,
+          "finite_examples": 0,
+          "finite_objects": 0,
+          "finite_sum": 0.0,
+          "infinite": 0,
+          "unsupported": 49,
+          "invalid": 0,
+          "status": "unsupported",
+          "mean": null
+        },
+        "marginal_nll_reduction": {
+          "pairs": 49,
+          "objects": 49,
+          "finite_pairs": 0,
+          "finite_objects": 0,
+          "finite_sum": 0.0,
+          "positive_infinite": 0,
+          "negative_infinite": 0,
+          "undefined": 0,
+          "unavailable": 49,
+          "finite_mean": null
+        },
+        "joint_nll_reduction": {
+          "pairs": 21,
+          "objects": 49,
+          "finite_pairs": 0,
+          "finite_objects": 0,
+          "finite_sum": 0.0,
+          "positive_infinite": 0,
+          "negative_infinite": 0,
+          "undefined": 0,
+          "unavailable": 21,
+          "finite_mean": null
+        }
       }
     },
     "histogram": {
@@ -74,25 +314,265 @@
         "fp": 3,
         "fn": 19,
         "hit1": 0.12571428571428572,
-        "hit3": 0.3142857142857143,
+        "hit3": 0.32,
         "mover_hit1": 0.12209302325581395,
         "error": 3.5,
         "n": 175,
-        "movers": 172
+        "movers": 172,
+        "hit5": 0.4228571428571429,
+        "error_mean": 3.570214516611876,
+        "coverage": 1.0,
+        "nll": {
+          "examples": 175,
+          "objects": 175,
+          "finite_examples": 175,
+          "finite_objects": 175,
+          "finite_sum": 974.2375584731486,
+          "infinite": 0,
+          "unsupported": 0,
+          "invalid": 0,
+          "status": "ok",
+          "mean": 5.567071762703707
+        },
+        "joint": {
+          "joint": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 21,
+            "finite_objects": 49,
+            "finite_sum": 267.00343247238277,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 5.4490496422935255
+          },
+          "factorized": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 21,
+            "finite_objects": 49,
+            "finite_sum": 267.00343247238277,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 5.4490496422935255
+          },
+          "gain": {
+            "pairs": 21,
+            "objects": 49,
+            "finite_pairs": 21,
+            "finite_objects": 49,
+            "finite_sum": 0.0,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 0,
+            "finite_mean": 0.0
+          }
+        },
+        "joint_multi": {
+          "joint": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 16,
+            "finite_objects": 44,
+            "finite_sum": 236.9732409351474,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 5.385755475798804
+          },
+          "factorized": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 16,
+            "finite_objects": 44,
+            "finite_sum": 236.9732409351474,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 5.385755475798804
+          },
+          "gain": {
+            "pairs": 16,
+            "objects": 44,
+            "finite_pairs": 16,
+            "finite_objects": 44,
+            "finite_sum": 0.0,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 0,
+            "finite_mean": 0.0
+          }
+        }
       },
       "posterior": {
         "precision": 1.0,
-        "recall": 0.8571428571428571,
-        "f1": 0.9230769230769231,
-        "tp": 42,
+        "recall": 0.8979591836734694,
+        "f1": 0.946236559139785,
+        "tp": 44,
         "fp": 0,
-        "fn": 7,
-        "hit1": 0.14285714285714285,
-        "hit3": 0.3877551020408163,
-        "mover_hit1": 0.14285714285714285,
-        "error": 3.640054944640259,
+        "fn": 5,
+        "hit1": 0.22448979591836735,
+        "hit3": 0.5714285714285714,
+        "mover_hit1": 0.22448979591836735,
+        "error": 2.5495097567963922,
         "n": 49,
-        "movers": 49
+        "movers": 49,
+        "hit5": 0.6326530612244898,
+        "error_mean": 3.235775508004595,
+        "coverage": 1.0,
+        "nll": {
+          "examples": 49,
+          "objects": 49,
+          "finite_examples": 49,
+          "finite_objects": 49,
+          "finite_sum": 225.23465644656923,
+          "infinite": 0,
+          "unsupported": 0,
+          "invalid": 0,
+          "status": "ok",
+          "mean": 4.596625641766719
+        },
+        "joint": {
+          "joint": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 21,
+            "finite_objects": 49,
+            "finite_sum": 225.23465644656923,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 4.596625641766719
+          },
+          "factorized": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 21,
+            "finite_objects": 49,
+            "finite_sum": 225.23465644656923,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 4.596625641766719
+          },
+          "gain": {
+            "pairs": 21,
+            "objects": 49,
+            "finite_pairs": 21,
+            "finite_objects": 49,
+            "finite_sum": 1.7763568394002505e-15,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 0,
+            "finite_mean": 3.6252180395923476e-17
+          }
+        },
+        "joint_multi": {
+          "joint": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 16,
+            "finite_objects": 44,
+            "finite_sum": 202.51144536492603,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 4.6025328492028645
+          },
+          "factorized": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 16,
+            "finite_objects": 44,
+            "finite_sum": 202.51144536492603,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 4.6025328492028645
+          },
+          "gain": {
+            "pairs": 16,
+            "objects": 44,
+            "finite_pairs": 16,
+            "finite_objects": 44,
+            "finite_sum": 1.7763568394002505e-15,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 0,
+            "finite_mean": 4.0371746350005693e-17
+          }
+        }
+      },
+      "update": {
+        "paired": 49,
+        "visits": 21,
+        "hit1_net": 4,
+        "hit1_delta": 0.08163265306122448,
+        "hit3_net": 9,
+        "hit3_delta": 0.1836734693877551,
+        "hit5_net": 7,
+        "hit5_delta": 0.14285714285714285,
+        "prior_nll": {
+          "examples": 49,
+          "objects": 49,
+          "finite_examples": 49,
+          "finite_objects": 49,
+          "finite_sum": 267.00343247238277,
+          "infinite": 0,
+          "unsupported": 0,
+          "invalid": 0,
+          "status": "ok",
+          "mean": 5.4490496422935255
+        },
+        "posterior_nll": {
+          "examples": 49,
+          "objects": 49,
+          "finite_examples": 49,
+          "finite_objects": 49,
+          "finite_sum": 225.23465644656923,
+          "infinite": 0,
+          "unsupported": 0,
+          "invalid": 0,
+          "status": "ok",
+          "mean": 4.596625641766719
+        },
+        "marginal_nll_reduction": {
+          "pairs": 49,
+          "objects": 49,
+          "finite_pairs": 49,
+          "finite_objects": 49,
+          "finite_sum": 41.76877602581358,
+          "positive_infinite": 0,
+          "negative_infinite": 0,
+          "undefined": 0,
+          "unavailable": 0,
+          "finite_mean": 0.8524240005268078
+        },
+        "joint_nll_reduction": {
+          "pairs": 21,
+          "objects": 49,
+          "finite_pairs": 21,
+          "finite_objects": 49,
+          "finite_sum": 41.768776025813594,
+          "positive_infinite": 0,
+          "negative_infinite": 0,
+          "undefined": 0,
+          "unavailable": 0,
+          "finite_mean": 0.852424000526808
+        }
       }
     },
     "latent-map": {
@@ -108,7 +588,98 @@
         "mover_hit1": 0.11627906976744186,
         "error": 3.640054944640259,
         "n": 175,
-        "movers": 172
+        "movers": 172,
+        "hit5": 0.4342857142857143,
+        "error_mean": 3.7920682471256955,
+        "coverage": 1.0,
+        "nll": {
+          "examples": 175,
+          "objects": 175,
+          "finite_examples": 175,
+          "finite_objects": 175,
+          "finite_sum": 958.7512705336426,
+          "infinite": 0,
+          "unsupported": 0,
+          "invalid": 0,
+          "status": "ok",
+          "mean": 5.478578688763672
+        },
+        "joint": {
+          "joint": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 21,
+            "finite_objects": 49,
+            "finite_sum": 265.32809631978483,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 5.414859108567037
+          },
+          "factorized": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 21,
+            "finite_objects": 49,
+            "finite_sum": 265.7732453619843,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 5.42394378289764
+          },
+          "gain": {
+            "pairs": 21,
+            "objects": 49,
+            "finite_pairs": 21,
+            "finite_objects": 49,
+            "finite_sum": 0.44514904219950147,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 0,
+            "finite_mean": 0.009084674330602071
+          }
+        },
+        "joint_multi": {
+          "joint": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 16,
+            "finite_objects": 44,
+            "finite_sum": 236.99833815801088,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 5.38632586722752
+          },
+          "factorized": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 16,
+            "finite_objects": 44,
+            "finite_sum": 237.44348720021037,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 5.396442890913872
+          },
+          "gain": {
+            "pairs": 16,
+            "objects": 44,
+            "finite_pairs": 16,
+            "finite_objects": 44,
+            "finite_sum": 0.44514904219950147,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 0,
+            "finite_mean": 0.010117023686352306
+          }
+        }
       },
       "posterior": {
         "precision": 1.0,
@@ -122,7 +693,156 @@
         "mover_hit1": 0.2653061224489796,
         "error": 3.5355339059327378,
         "n": 49,
-        "movers": 49
+        "movers": 49,
+        "hit5": 0.6122448979591837,
+        "error_mean": 3.513704936370728,
+        "coverage": 1.0,
+        "nll": {
+          "examples": 49,
+          "objects": 49,
+          "finite_examples": 49,
+          "finite_objects": 49,
+          "finite_sum": 222.60038975371035,
+          "infinite": 0,
+          "unsupported": 0,
+          "invalid": 0,
+          "status": "ok",
+          "mean": 4.542865097014497
+        },
+        "joint": {
+          "joint": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 21,
+            "finite_objects": 49,
+            "finite_sum": 222.1728010528997,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 4.534138796997953
+          },
+          "factorized": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 21,
+            "finite_objects": 49,
+            "finite_sum": 222.60038975371035,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 4.542865097014497
+          },
+          "gain": {
+            "pairs": 21,
+            "objects": 49,
+            "finite_pairs": 21,
+            "finite_objects": 49,
+            "finite_sum": 0.42758870081067357,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 0,
+            "finite_mean": 0.008726300016544359
+          }
+        },
+        "joint_multi": {
+          "joint": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 16,
+            "finite_objects": 44,
+            "finite_sum": 201.84270002482722,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 4.587334091473346
+          },
+          "factorized": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 16,
+            "finite_objects": 44,
+            "finite_sum": 202.27028872563787,
+            "infinite": 0,
+            "unsupported": 0,
+            "invalid": 0,
+            "status": "ok",
+            "mean": 4.597052016491769
+          },
+          "gain": {
+            "pairs": 16,
+            "objects": 44,
+            "finite_pairs": 16,
+            "finite_objects": 44,
+            "finite_sum": 0.42758870081067357,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 0,
+            "finite_mean": 0.0097179250184244
+          }
+        }
+      },
+      "update": {
+        "paired": 49,
+        "visits": 21,
+        "hit1_net": 8,
+        "hit1_delta": 0.16326530612244897,
+        "hit3_net": 7,
+        "hit3_delta": 0.14285714285714285,
+        "hit5_net": 8,
+        "hit5_delta": 0.16326530612244897,
+        "prior_nll": {
+          "examples": 49,
+          "objects": 49,
+          "finite_examples": 49,
+          "finite_objects": 49,
+          "finite_sum": 265.7732453619843,
+          "infinite": 0,
+          "unsupported": 0,
+          "invalid": 0,
+          "status": "ok",
+          "mean": 5.42394378289764
+        },
+        "posterior_nll": {
+          "examples": 49,
+          "objects": 49,
+          "finite_examples": 49,
+          "finite_objects": 49,
+          "finite_sum": 222.60038975371035,
+          "infinite": 0,
+          "unsupported": 0,
+          "invalid": 0,
+          "status": "ok",
+          "mean": 4.542865097014497
+        },
+        "marginal_nll_reduction": {
+          "pairs": 49,
+          "objects": 49,
+          "finite_pairs": 49,
+          "finite_objects": 49,
+          "finite_sum": 43.172855608273906,
+          "positive_infinite": 0,
+          "negative_infinite": 0,
+          "undefined": 0,
+          "unavailable": 0,
+          "finite_mean": 0.881078685883141
+        },
+        "joint_nll_reduction": {
+          "pairs": 21,
+          "objects": 49,
+          "finite_pairs": 21,
+          "finite_objects": 49,
+          "finite_sum": 43.155295266885076,
+          "positive_infinite": 0,
+          "negative_infinite": 0,
+          "undefined": 0,
+          "unavailable": 0,
+          "finite_mean": 0.8807203115690831
+        }
       }
     }
   },
@@ -140,7 +860,98 @@
         "mover_hit1": 0.47093023255813954,
         "error": 1.118033988749895,
         "n": 175,
-        "movers": 172
+        "movers": 172,
+        "hit5": 0.8228571428571428,
+        "error_mean": 2.3014756969938883,
+        "coverage": 1.0,
+        "nll": {
+          "examples": 175,
+          "objects": 175,
+          "finite_examples": 0,
+          "finite_objects": 0,
+          "finite_sum": 0.0,
+          "infinite": 0,
+          "unsupported": 175,
+          "invalid": 0,
+          "status": "unsupported",
+          "mean": null
+        },
+        "joint": {
+          "joint": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 21,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "factorized": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 21,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "gain": {
+            "pairs": 21,
+            "objects": 49,
+            "finite_pairs": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 21,
+            "finite_mean": null
+          }
+        },
+        "joint_multi": {
+          "joint": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 16,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "factorized": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 16,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "gain": {
+            "pairs": 16,
+            "objects": 44,
+            "finite_pairs": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 16,
+            "finite_mean": null
+          }
+        }
       },
       "posterior": {
         "precision": 1.0,
@@ -154,7 +965,156 @@
         "mover_hit1": 0.4897959183673469,
         "error": 1.118033988749895,
         "n": 49,
-        "movers": 49
+        "movers": 49,
+        "hit5": 0.8163265306122449,
+        "error_mean": 2.3243166141438034,
+        "coverage": 1.0,
+        "nll": {
+          "examples": 49,
+          "objects": 49,
+          "finite_examples": 0,
+          "finite_objects": 0,
+          "finite_sum": 0.0,
+          "infinite": 0,
+          "unsupported": 49,
+          "invalid": 0,
+          "status": "unsupported",
+          "mean": null
+        },
+        "joint": {
+          "joint": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 21,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "factorized": {
+            "examples": 21,
+            "objects": 49,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 21,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "gain": {
+            "pairs": 21,
+            "objects": 49,
+            "finite_pairs": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 21,
+            "finite_mean": null
+          }
+        },
+        "joint_multi": {
+          "joint": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 16,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "factorized": {
+            "examples": 16,
+            "objects": 44,
+            "finite_examples": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "infinite": 0,
+            "unsupported": 16,
+            "invalid": 0,
+            "status": "unsupported",
+            "mean": null
+          },
+          "gain": {
+            "pairs": 16,
+            "objects": 44,
+            "finite_pairs": 0,
+            "finite_objects": 0,
+            "finite_sum": 0.0,
+            "positive_infinite": 0,
+            "negative_infinite": 0,
+            "undefined": 0,
+            "unavailable": 16,
+            "finite_mean": null
+          }
+        }
+      },
+      "update": {
+        "paired": 49,
+        "visits": 21,
+        "hit1_net": 0,
+        "hit1_delta": 0.0,
+        "hit3_net": 0,
+        "hit3_delta": 0.0,
+        "hit5_net": 0,
+        "hit5_delta": 0.0,
+        "prior_nll": {
+          "examples": 49,
+          "objects": 49,
+          "finite_examples": 0,
+          "finite_objects": 0,
+          "finite_sum": 0.0,
+          "infinite": 0,
+          "unsupported": 49,
+          "invalid": 0,
+          "status": "unsupported",
+          "mean": null
+        },
+        "posterior_nll": {
+          "examples": 49,
+          "objects": 49,
+          "finite_examples": 0,
+          "finite_objects": 0,
+          "finite_sum": 0.0,
+          "infinite": 0,
+          "unsupported": 49,
+          "invalid": 0,
+          "status": "unsupported",
+          "mean": null
+        },
+        "marginal_nll_reduction": {
+          "pairs": 49,
+          "objects": 49,
+          "finite_pairs": 0,
+          "finite_objects": 0,
+          "finite_sum": 0.0,
+          "positive_infinite": 0,
+          "negative_infinite": 0,
+          "undefined": 0,
+          "unavailable": 49,
+          "finite_mean": null
+        },
+        "joint_nll_reduction": {
+          "pairs": 21,
+          "objects": 49,
+          "finite_pairs": 0,
+          "finite_objects": 0,
+          "finite_sum": 0.0,
+          "positive_infinite": 0,
+          "negative_infinite": 0,
+          "undefined": 0,
+          "unavailable": 21,
+          "finite_mean": null
+        }
       }
     }
   }

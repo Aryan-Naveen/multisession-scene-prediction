@@ -20,8 +20,8 @@ from html import escape
 
 from ..datasets.gridworld import GridworldSpec, cell_of
 from ..datasets.timeline import Snapshot
-from ..evaluation.metrics import PhaseSummary, pool_visits, summarize_visits
-from ..evaluation.records import EvaluationRow, ReplayDay, VisitRecord
+from ..evaluation.metrics import pool_observation_gain, pool_visits, summarize_visits
+from ..evaluation.records import EvaluationRow, ReplayDay, VisitRecord, to_json
 from ..protocol.sessions import Session
 
 PAPER = "#fbf8f1"
@@ -385,14 +385,14 @@ def prediction_layer(
     return f'<g class="pred" data-key="{escape(key)}">{"".join(lines + marks)}</g>'
 
 
-def _phase_metrics(summary: PhaseSummary) -> dict:
-    move, loc, movers = summary.movement, summary.all_objects, summary.movers
-    return {
-        "precision": move.precision, "recall": move.recall, "f1": move.f1,
-        "tp": move.counts.tp, "fp": move.counts.fp, "fn": move.counts.fn,
-        "hit1": loc.hit_at_k.get(1), "hit3": loc.hit_at_k.get(3), "error": loc.median_xyz_error,
-        "n": loc.num_scored, "movers": movers.num_scored, "mover_hit1": movers.hit_at_k.get(1),
-    }
+def _phase_metrics(summary, rows: Sequence[EvaluationRow], phase: str) -> dict:
+    """One visit's metrics, keyed as ``pool_visits``, plus the raw counts the chart pools over windows."""
+    out = pool_visits([summary], rows, phase)
+    loc = getattr(summary, phase).all_objects
+    out["hits"] = {str(k): v for k, v in loc.num_hits.items()}
+    out["errors"] = [round(r.pred_xyz_error, 4) for r in rows if r.phase == phase and r.pred_xyz_error is not None
+                     and not (phase == "posterior" and r.observed_this_visit)]
+    return out
 
 
 def render_gridworld_html(
@@ -444,7 +444,8 @@ def render_gridworld_html(
         per_model[m] = {
             "summaries": {s.visit_index: s for s in summaries},
             "rows": by_visit,
-            "pooled": {ph: pool_visits(summaries, rows, ph) for ph in PHASES},
+            "pooled": {**{ph: pool_visits(summaries, rows, ph) for ph in PHASES},
+                       "update": pool_observation_gain(summaries)},
         }
 
     frames, svgs = [], []
@@ -460,7 +461,9 @@ def render_gridworld_html(
             for m in models:
                 summary = per_model[m]["summaries"].get(i)
                 if summary is not None:
-                    metrics[m] = {ph: _phase_metrics(getattr(summary, ph)) for ph in PHASES}
+                    visit_rows = [*per_model[m]["rows"].get((i, "prior"), ()), *per_model[m]["rows"].get((i, "posterior"), ())]
+                    metrics[m] = {ph: _phase_metrics(summary, visit_rows, ph) for ph in PHASES}
+                    metrics[m]["update"] = pool_observation_gain([summary])
                 for ph in PHASES:
                     overlays.append(prediction_layer(spec, per_model[m]["rows"].get((i, ph), ()), phase=ph,
                                                      hit_radius_m=hit_radius, cell=26, key=f"{m}|{ph}"))
@@ -508,7 +511,7 @@ def render_gridworld_html(
         "__TICKS__": ticks,
         "__MOODTABLE__": mood_table_svg(spec, cell=4),
         "__HIT__": HIT, "__MISS__": MISS,
-        "__DATA__": json.dumps(data).replace("</", "<\\/"),
+        "__DATA__": json.dumps(to_json(data), allow_nan=False).replace("</", "<\\/"),
     }
     page = _PAGE
     for token, value in replacements.items():
@@ -663,13 +666,25 @@ _PAGE = """<!DOCTYPE html>
 <div class="card charts only-pred wide">
   <div class="chart-head">
     <h3>Over the replay</h3>
-    <span class="seg" id="metric-seg">
-      <button data-metric="hit1" class="on">accuracy (Hit@1)</button>
-      <button data-metric="hit3">Hit@3</button>
-      <button data-metric="f1">movement F1</button></span>
+    <select id="metric-sel" aria-label="metric">
+      <optgroup label="Location">
+        <option value="hit1" selected>accuracy (Hit@1)</option><option value="hit3">Hit@3</option>
+        <option value="hit5">Hit@5</option><option value="error">median error (m)</option>
+        <option value="error_mean">mean error (m)</option><option value="f1">movement F1</option></optgroup>
+      <optgroup label="Probability (nats per object)">
+        <option value="nll">marginal NLL</option><option value="joint">joint NLL, hidden objects</option>
+        <option value="joint_gain">joint gain vs. independent marginals</option></optgroup>
+      <optgroup label="Observation update (same hidden objects)">
+        <option value="upd_hit1">Hit@1 change</option><option value="upd_hit3">Hit@3 change</option>
+        <option value="upd_hit5">Hit@5 change</option><option value="upd_nll">marginal NLL reduction</option>
+        <option value="upd_joint">joint NLL reduction</option></optgroup>
+    </select>
     <span class="seg" id="mode-seg">
       <button data-mode="cum" class="on">cumulative</button>
+      <button data-mode="window">trailing</button>
       <button data-mode="visit">per visit</button></span>
+    <label class="muted small" id="win-label">window <input type="number" id="win" min="1" value="10"
+      style="width:48px"> visits</label>
     <span class="muted small" id="c-phase"></span>
   </div>
   <div class="legend-row" id="c-legend"></div>
@@ -686,7 +701,25 @@ const playBtn = document.getElementById('play');
 let current = -1, timer = null, model = models[0], phase = 'posterior';
 const $ = id => document.getElementById(id);
 const pct = v => v === null || v === undefined ? '–' : Math.round(v * 100) + '%';
-const num = v => v === null || v === undefined ? '–' : v.toFixed(2);
+const num = v => v === null || v === undefined ? '–' : v === 'inf' ? '∞' : v.toFixed(2);
+const spct = v => v === null || v === undefined ? '–' : (v > 0 ? '+' : v < 0 ? '−' : '±') + Math.abs(Math.round(v * 100)) + ' pts';
+// Losses (LossTotals): '∞' = zero probability, 'n/a' = the model cannot score, '–' = nothing to score.
+const STATUS_TEXT = {infinite: '∞', unsupported: 'n/a', no_targets: '–', invalid: 'invalid'};
+const loss = t => !t ? 'n/a' : t.status === 'ok' ? t.mean.toFixed(2) : STATUS_TEXT[t.status];
+const lossTitle = t => !t ? 'not recorded in this run' : `${t.objects} object(s) in ${t.examples} example(s): ` +
+  `${t.finite_examples} finite, ${t.infinite} zero-probability, ${t.unsupported} unsupported, ${t.invalid} invalid`;
+// Gains (GainTotals): the finite-pair mean, marked † when some pairs were left out (see the tooltip).
+function gainText(g) {
+  if (!g || !g.pairs) return '–';
+  if (g.unavailable === g.pairs) return 'n/a';
+  if (!g.finite_pairs) return g.undefined || (g.positive_infinite && g.negative_infinite) ? 'undefined'
+                              : g.positive_infinite ? '+∞' : '−∞';
+  const left = g.pairs - g.finite_pairs;
+  return (g.finite_mean > 0 ? '+' : '') + g.finite_mean.toFixed(2) + (left ? ' †' : '');
+}
+const gainTitle = g => !g ? 'not recorded in this run' : `finite-pair mean over ${g.finite_pairs} of ${g.pairs} pair(s) ` +
+  `(${g.finite_objects} objects); left out: ${g.positive_infinite} +∞, ${g.negative_infinite} −∞, ` +
+  `${g.undefined} undefined (∞ − ∞), ${g.unavailable} unavailable`;
 
 function el(tag, attrs = {}, text) {
   const e = document.createElement(tag);
@@ -720,12 +753,30 @@ function setTab(tab) {
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { setTab(b.dataset.tab); writeHash(); });
 
 // ---- metrics table ----
+// [label, text(x), title(x)]; x = {p: this phase's metrics, u: the observation update}. No getter = group header.
+const tpfp = x => `TP ${x.p.tp} · FP ${x.p.fp} · FN ${x.p.fn}`;
+const J = (x, k) => x.p.joint ? x.p.joint[k] : undefined;
 const ROWS = [
-  ['Movement', null],
-  ['precision', 'precision', pct], ['recall', 'recall', pct], ['F1', 'f1', pct],
-  ['Location', null],
-  ['accuracy (Hit@1)', 'hit1', pct], ['Hit@3', 'hit3', pct], ['median error (m)', 'error', num],
-  ['movers: Hit@1', 'mover_hit1', pct], ['objects scored', 'n', String], ['of which moved', 'movers', String],
+  ['Movement'],
+  ['precision', x => pct(x.p.precision), tpfp], ['recall', x => pct(x.p.recall), tpfp], ['F1', x => pct(x.p.f1), tpfp],
+  ['Location'],
+  ['accuracy (Hit@1)', x => pct(x.p.hit1)], ['Hit@3', x => pct(x.p.hit3)], ['Hit@5', x => pct(x.p.hit5)],
+  ['median error (m)', x => num(x.p.error)], ['mean error (m)', x => num(x.p.error_mean)],
+  ['movers: Hit@1', x => pct(x.p.mover_hit1)], ['objects scored', x => String(x.p.n)],
+  ['of which moved', x => String(x.p.movers)], ['with a prediction', x => pct(x.p.coverage)],
+  ['Probability · nats per object'],
+  ['marginal NLL', x => loss(x.p.nll), x => lossTitle(x.p.nll)],
+  ['joint NLL · hidden objects', x => loss(J(x, 'joint')), x => lossTitle(J(x, 'joint'))],
+  ['product of its marginals', x => loss(J(x, 'factorized')), x => lossTitle(J(x, 'factorized'))],
+  ['joint gain (product − joint)', x => gainText(J(x, 'gain')), x => gainTitle(J(x, 'gain'))],
+  ['hidden objects · visits', x => J(x, 'joint') ? `${J(x, 'joint').objects} · ${J(x, 'joint').examples}` : 'n/a'],
+  ['Observation update · after − before'],
+  ['Hit@1 change', x => spct(x.u && x.u.hit1_delta)], ['Hit@3 change', x => spct(x.u && x.u.hit3_delta)],
+  ['Hit@5 change', x => spct(x.u && x.u.hit5_delta)],
+  ['marginal NLL reduction', x => gainText(x.u && x.u.marginal_nll_reduction),
+   x => gainTitle(x.u && x.u.marginal_nll_reduction)],
+  ['joint NLL reduction', x => gainText(x.u && x.u.joint_nll_reduction), x => gainTitle(x.u && x.u.joint_nll_reduction)],
+  ['paired hidden objects', x => x.u ? String(x.u.paired) : 'n/a'],
 ];
 function metricsTable(get) {
   const t = $('m-table'); t.textContent = '';
@@ -736,14 +787,14 @@ function metricsTable(get) {
     head.append(th);
   });
   t.append(head);
-  for (const [label, key, fmt] of ROWS) {
-    const tr = el('tr', key ? {} : {class: 'group'});
+  for (const [label, text, title] of ROWS) {
+    const tr = el('tr', text ? {} : {class: 'group'});
     tr.append(el('td', {}, label));
     models.forEach(m => {
-      const v = key ? get(m) : null;
+      const x = text ? get(m) : null;
       const td = el('td', {class: (m === model ? 'sel ' : '') + (S[m].kind === 'reference' ? 'ref' : '')},
-                    key ? (v ? fmt(v[key]) : '–') : '');
-      if (key && v && ['precision', 'recall', 'f1'].includes(key)) td.title = `TP ${v.tp} · FP ${v.fp} · FN ${v.fn}`;
+                    text ? (x && x.p ? text(x) : '–') : '');
+      if (title && x && x.p) td.title = title(x);
       tr.append(td);
     });
     t.append(tr);
@@ -752,10 +803,60 @@ function metricsTable(get) {
 
 // ---- chart ----
 let metric = 'hit1', mode = 'cum';
+// Each metric pools a run of visits from its underlying counts, never by averaging per-visit rates:
+// agg(list of {p, u}) -> {v: number or null, n: sample count, note}.
+const sum = (xs, f) => xs.reduce((a, x) => a + (f(x) || 0), 0);
+const median = a => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y), h = b.length >> 1;
+                      return b.length % 2 ? b[h] : (b[h - 1] + b[h]) / 2; };
+function lossAgg(ts) {
+  ts = ts.filter(Boolean);
+  const t = Object.fromEntries(['examples', 'objects', 'finite_objects', 'finite_sum', 'infinite', 'unsupported', 'invalid']
+                                 .map(k => [k, sum(ts, x => x[k])]));
+  const note = t.infinite ? `${t.infinite} zero-probability (∞)` : t.invalid ? `${t.invalid} invalid` : '';
+  if (!t.examples) return {v: null, n: 0, note: ts.length ? 'no targets' : 'not recorded'};
+  if (t.unsupported === t.examples) return {v: null, n: 0, note: 'unsupported'};
+  return {v: t.infinite || t.invalid ? null : t.finite_sum / t.finite_objects, n: t.objects - t.unsupported, note,
+          inf: !!t.infinite && !t.invalid};
+}
+function gainAgg(gs) {
+  gs = gs.filter(Boolean);
+  const g = Object.fromEntries(['pairs', 'finite_pairs', 'finite_objects', 'finite_sum', 'positive_infinite',
+                                'negative_infinite', 'undefined', 'unavailable'].map(k => [k, sum(gs, x => x[k])]));
+  const left = g.pairs - g.finite_pairs;
+  const note = left ? `finite pairs only; left out ${g.positive_infinite} +∞, ${g.negative_infinite} −∞, ` +
+                      `${g.undefined} undefined, ${g.unavailable} n/a` : '';
+  return {v: g.finite_objects ? g.finite_sum / g.finite_objects : null, n: g.finite_objects, note};
+}
+const rateAgg = (xs, k) => { const n = sum(xs, x => x.p.n); return {v: n ? sum(xs, x => x.p.hits[k]) / n : null, n}; };
+const netAgg = (xs, k) => { const n = sum(xs, x => x.u && x.u.paired); return {v: n ? sum(xs, x => x.u[`hit${k}_net`]) / n : null, n}; };
+const METRICS = {
+  hit1: {label: 'Hit@1', fmt: pct, unit: 'rate', agg: xs => rateAgg(xs, '1')},
+  hit3: {label: 'Hit@3', fmt: pct, unit: 'rate', agg: xs => rateAgg(xs, '3')},
+  hit5: {label: 'Hit@5', fmt: pct, unit: 'rate', agg: xs => rateAgg(xs, '5')},
+  error: {label: 'median error (m)', fmt: num, agg: xs => { const e = xs.flatMap(x => x.p.errors || []);
+                                                            return {v: median(e), n: e.length}; }},
+  error_mean: {label: 'mean error (m)', fmt: num, agg: xs => { const e = xs.flatMap(x => x.p.errors || []);
+                                                               return {v: e.length ? sum(e, y => y) / e.length : null, n: e.length}; }},
+  f1: {label: 'movement F1', fmt: pct, unit: 'rate', agg: xs => {
+    const tp = sum(xs, x => x.p.tp), fp = sum(xs, x => x.p.fp), fn = sum(xs, x => x.p.fn);
+    return {v: 2 * tp + fp + fn ? 2 * tp / (2 * tp + fp + fn) : null, n: tp + fp + fn}; }},
+  nll: {label: 'marginal NLL', fmt: num, agg: xs => lossAgg(xs.map(x => x.p.nll))},
+  joint: {label: 'joint NLL per hidden object', fmt: num, agg: xs => lossAgg(xs.map(x => x.p.joint && x.p.joint.joint))},
+  joint_gain: {label: 'joint gain (nats/object)', fmt: num, signed: true,
+               agg: xs => gainAgg(xs.map(x => x.p.joint && x.p.joint.gain))},
+  upd_hit1: {label: 'Hit@1 change', fmt: spct, unit: 'delta', update: true, agg: xs => netAgg(xs, 1)},
+  upd_hit3: {label: 'Hit@3 change', fmt: spct, unit: 'delta', update: true, agg: xs => netAgg(xs, 3)},
+  upd_hit5: {label: 'Hit@5 change', fmt: spct, unit: 'delta', update: true, agg: xs => netAgg(xs, 5)},
+  upd_nll: {label: 'marginal NLL reduction', fmt: num, signed: true, update: true,
+            agg: xs => gainAgg(xs.map(x => x.u && x.u.marginal_nll_reduction))},
+  upd_joint: {label: 'joint NLL reduction', fmt: num, signed: true, update: true,
+              agg: xs => gainAgg(xs.map(x => x.u && x.u.joint_nll_reduction))},
+};
+let yLo = 0, yHi = 1;
 const W = 952, H = 320, L = 44, R = 210, T = 12, B = 30;
 const scored = frames.map((f, i) => i).filter(i => frames[i].metrics);
 const xOf = i => L + (scored.length < 2 ? 0.5 : (i - scored[0]) / (scored[scored.length - 1] - scored[0])) * (W - L - R);
-const yOf = v => T + (1 - v) * (H - T - B);
+const yOf = v => T + (1 - (v - yLo) / (yHi - yLo)) * (H - T - B);
 const NS = 'http://www.w3.org/2000/svg';
 function s(tag, attrs, text) {
   const e = document.createElementNS(NS, tag);
@@ -763,31 +864,36 @@ function s(tag, attrs, text) {
   if (text !== undefined) e.textContent = text;
   return e;
 }
-const at = (i, m) => { const f = frames[i]; return f.metrics && f.metrics[m] ? f.metrics[m][phase] : null; };
-function seriesValues(m) {
-  // Per visit: the visit's own value. Cumulative: pooled over every scored visit so far
-  // (Hit@K weighted by objects scored, movement F1 from summed TP/FP/FN), so empty visits add nothing.
-  const out = new Map();
-  let hits = 0, n = 0, tp = 0, fp = 0, fn = 0;
-  for (const i of scored) {
-    const v = at(i, m);
-    if (!v) continue;
-    if (mode === 'visit') { out.set(i, v[metric]); continue; }
-    if (metric === 'f1') {
-      tp += v.tp; fp += v.fp; fn += v.fn;
-      out.set(i, 2 * tp + fp + fn ? 2 * tp / (2 * tp + fp + fn) : null);
-    } else {
-      if (v[metric] !== null) { hits += v[metric] * v.n; n += v.n; }
-      out.set(i, n ? hits / n : null);
-    }
-  }
+const at = (i, m) => { const f = frames[i]; return f.metrics && f.metrics[m] ? {p: f.metrics[m][phase], u: f.metrics[m].update} : null; };
+const windowSize = () => Math.max(1, parseInt($('win').value) || 10);
+function seriesStats(m) {
+  // Per visit: the visit alone. Cumulative: every scored visit so far. Trailing: the last N scored visits.
+  // Each point pools the visits' underlying successes, losses and denominators (METRICS[...].agg).
+  const out = new Map(), agg = METRICS[metric].agg;
+  scored.forEach((i, j) => {
+    if (!at(i, m)) return;
+    const from = mode === 'cum' ? 0 : mode === 'visit' ? j : Math.max(0, j - windowSize() + 1);
+    out.set(i, agg(scored.slice(from, j + 1).map(k => at(k, m)).filter(Boolean)));
+  });
   return out;
 }
+function seriesValues(m) { return new Map([...seriesStats(m)].map(([i, r]) => [i, r.v])); }
 function drawChart() {
   const svg = $('c-main'); svg.textContent = '';
-  for (const g of [0, 0.25, 0.5, 0.75, 1]) {
-    svg.append(s('line', {x1: L, x2: W - R, y1: yOf(g), y2: yOf(g), stroke: '#f1ecdf'}));
-    svg.append(s('text', {x: L - 8, y: yOf(g) + 4, 'text-anchor': 'end', 'font-size': 11, fill: '#8b8f86'}, pct(g)));
+  const M = METRICS[metric];
+  const stats = Object.fromEntries(D.series.map(sr => [sr.name, seriesStats(sr.name)]));
+  if (M.unit === 'rate') { yLo = 0; yHi = 1; }
+  else {
+    const vs = Object.values(stats).flatMap(st => [...st.values()].map(r => r.v)).filter(v => v !== null && isFinite(v));
+    yLo = Math.min(0, ...vs); yHi = Math.max(M.unit === 'delta' ? 0.05 : 0, ...vs);
+    if (M.unit === 'delta') { const a = Math.max(Math.abs(yLo), Math.abs(yHi)); yLo = -a; yHi = a; }
+    if (yHi - yLo < 1e-9) yHi = yLo + 1;
+  }
+  for (let q = 0; q <= 4; q++) {
+    const g = yLo + (yHi - yLo) * q / 4;
+    svg.append(s('line', {x1: L, x2: W - R, y1: yOf(g), y2: yOf(g), stroke: Math.abs(g) < 1e-9 && yLo < 0 ? '#d8d0c0' : '#f1ecdf'}));
+    svg.append(s('text', {x: L - 8, y: yOf(g) + 4, 'text-anchor': 'end', 'font-size': 11, fill: '#8b8f86'},
+                 M.unit ? pct(g) : g.toFixed(2)));
   }
   scored.forEach((i, j) => {
     const newDay = j === 0 || frames[i].day !== frames[scored[j - 1]].day;
@@ -824,11 +930,11 @@ function drawChart() {
     svg.append(s('line', {x1: W - R + 6, x2: W - R + 24, y1: e.y, y2: e.y, stroke: e.sr.color, 'stroke-width': 2,
                           'stroke-dasharray': e.sr.dash || 'none'}));
     svg.append(s('text', {x: W - R + 30, y: e.y + 4, 'font-size': 12, fill: '#2f3a3a'},
-                 `${pct(e.v)} ${e.sr.kind === 'reference' ? e.sr.label.replace('oracle: ', '') : e.sr.label}`));
+                 `${M.fmt(e.v)} ${e.sr.kind === 'reference' ? e.sr.label.replace('oracle: ', '') : e.sr.label}`));
   });
   svg.append(s('line', {class: 'hair', x1: 0, x2: 0, y1: T, y2: H - B, stroke: '#8b8f86', 'stroke-width': 1,
                         visibility: 'hidden'}));
-  const all = Object.fromEntries(D.series.map(sr => [sr.name, seriesValues(sr.name)]));
+  const all = stats;
   const hit = s('rect', {x: L - 10, y: 0, width: W - L - R + 20, height: H, fill: 'transparent', style: 'cursor:pointer'});
   const tip = $('tip-main');
   const nearest = ev => {
@@ -840,10 +946,12 @@ function drawChart() {
     hair.setAttribute('x1', xOf(i)); hair.setAttribute('x2', xOf(i)); hair.setAttribute('visibility', 'visible');
     tip.textContent = '';
     tip.append(el('div', {class: 't'}, `visit ${i} · day ${frames[i].day} · ${frames[i].time}` +
-                                       (mode === 'cum' ? ' · pooled so far' : '')));
+                                       (mode === 'cum' ? ' · pooled so far' : mode === 'window' ? ` · last ${windowSize()} visits` : '')));
     D.series.forEach(sr => {
-      const r = el('div', {class: 'r'});
-      r.append(lineKey(sr.name), el('b', {}, pct(all[sr.name].get(i))), el('span', {class: 'muted'}, sr.label));
+      const st = all[sr.name].get(i), r = el('div', {class: 'r'});
+      const text = !st ? '–' : st.v !== null ? M.fmt(st.v) : st.inf ? '∞' : (st.note || '–');
+      r.append(lineKey(sr.name), el('b', {}, text),
+               el('span', {class: 'muted'}, `${sr.label}${st ? ` · n=${st.n}` : ''}${st && st.note && st.v !== null ? ' · ' + st.note : ''}`));
       tip.append(r);
     });
     tip.style.display = 'block';
@@ -860,19 +968,34 @@ function markCharts() {
   cur.setAttribute('visibility', on ? 'visible' : 'hidden');
   if (on) { cur.setAttribute('x1', xOf(current)); cur.setAttribute('x2', xOf(current)); }
 }
+const METRIC_NOTES = {
+  nll: "−log P(true cell) under the model's own cell probabilities, per object; only models that score probabilities have it (n/a otherwise). ",
+  joint: 'The hidden objects (scored, not seen this visit) scored together, per hidden object. Visits with nothing hidden are not examples. ',
+  joint_gain: "Product of the model's own marginals minus its joint NLL, nats per hidden object, over finite pairs only: positive means modelling the arrangement helped. Read it next to the joint NLL. ",
+  upd_hit1: '', upd_hit3: '', upd_hit5: '',
+  upd_nll: 'Prior minus posterior NLL on the same hidden objects (finite pairs only). ',
+  upd_joint: 'Prior minus posterior joint NLL on the same hidden subset (finite pairs only). ',
+};
 function chartNote() {
-  const e = D.expected;
+  const e = D.expected, M = METRICS[metric];
   let text = mode === 'cum'
     ? 'Cumulative: each point pools every scored visit up to it, so visits with nothing to score add nothing. '
+    : mode === 'window' ? `Trailing: each point pools the last ${windowSize()} scored visits. `
     : 'Per visit: gaps are visits with nothing to score (e.g. every object seen). ';
+  text += 'Points pool the underlying counts and losses, not per-visit averages; the tooltip gives the sample count n. ';
+  if (M.update) text += 'Observation-update gain: after minus before on the same hidden objects; it mixes what empty ' +
+                        'searched cells say with what seen objects say about the rest, and does not separate them. ';
+  text += METRIC_NOTES[metric] || '';
+  text += 'Gaps also mark ∞ (zero probability on the truth) and unavailable values: hover for which. ';
   text += 'The dashed line is the oracle: it is told the true mood and guesses the most likely cells under it, so ' +
           'it is the ceiling for any model. ';
-  if (e && metric !== 'f1')
+  if (e && (metric === 'hit1' || metric === 'hit3'))
     text += `Its expected ${metric === 'hit1' ? 'Hit@1' : 'Hit@3'} over all objects is ${pct(e['knows-mood'][metric])}. `;
   if (metric === 'f1') text += 'Movement F1 saturates whenever objects move at most visits: read it with Hit@K.';
   $('c-note').textContent = text;
 }
-document.querySelectorAll('#metric-seg button').forEach(b => b.onclick = () => { metric = b.dataset.metric; refresh(); });
+$('metric-sel').onchange = e => { metric = e.target.value; refresh(); };
+$('win').oninput = () => refresh();
 document.querySelectorAll('#mode-seg button').forEach(b => b.onclick = () => { mode = b.dataset.mode; refresh(); });
 
 // ---- frame + panels ----
@@ -881,15 +1004,17 @@ function refreshPanels() {
   const phaseText = phase === 'posterior' ? 'after the visit, objects it did not see' : 'before the visit, every object';
   if (f.metrics) {
     $('m-title').textContent = `Visit ${current} · ${phaseText}`;
-    metricsTable(m => f.metrics[m] ? f.metrics[m][phase] : null);
+    metricsTable(m => f.metrics[m] ? {p: f.metrics[m][phase], u: f.metrics[m].update} : null);
   } else {
     $('m-title').textContent = 'Visit 0 is the initialization: not scored. Pooled over all visits:';
-    metricsTable(m => D.pooled[m][phase]);
+    metricsTable(m => ({p: D.pooled[m][phase], u: D.pooled[m].update}));
   }
   $('m-note').textContent = `The grey column is the oracle (see the chart below). Movement: an object counts as moved when it is more than ${D.moveThreshold} m from where it ` +
     `was last seen; a model predicts a move when its top guess is. Accuracy: top guess within ${D.hitRadius} m ` +
     `(${D.hitRadius < D.cellM ? 'the exact cell' : 'about ' + Math.round(D.hitRadius / D.cellM) + ' cells away'}). ` +
-    `Furniture is not scored. Pooled over all visits: ` +
+    `Furniture is not scored. NLLs are in nats per object over the model's own grid cells: ∞ = it gave the truth ` +
+    `zero probability, n/a = it does not score probabilities, † = a finite-pair mean with pairs left out (hover). ` +
+    `The observation-update rows compare after with before on the same hidden objects, in either phase. Pooled over all visits: ` +
     models.map(m => `${m} F1 ${pct(D.pooled[m][phase].f1)}, Hit@1 ${pct(D.pooled[m][phase].hit1)}`).join(' · ') + '.';
   const i = current;
   $('i-day').textContent = f.day; $('i-time').textContent = f.time;
@@ -906,9 +1031,13 @@ function refresh() {
   document.querySelectorAll('#phase-seg button').forEach(b => b.classList.toggle('on', b.dataset.phase === phase));
   const keyOn = `${model}|${phase}`;
   document.querySelectorAll('.pred').forEach(g => g.style.display = g.dataset.key === keyOn ? '' : 'none');
-  document.querySelectorAll('#metric-seg button').forEach(b => b.classList.toggle('on', b.dataset.metric === metric));
+  $('metric-sel').value = metric;
   document.querySelectorAll('#mode-seg button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
-  $('c-phase').textContent = phase === 'posterior' ? 'after each visit · objects it did not see' : 'before each visit · every object';
+  $('win-label').style.display = mode === 'window' ? '' : 'none';
+  $('c-phase').textContent = METRICS[metric].update ? 'before → after each visit · same hidden objects'
+    : metric === 'joint' || metric === 'joint_gain'
+    ? (phase === 'posterior' ? 'after each visit' : 'before each visit') + ' · objects it did not see, together'
+    : phase === 'posterior' ? 'after each visit · objects it did not see' : 'before each visit · every object';
   $('c-legend').textContent = '';
   D.series.forEach(sr => { const sp = el('span'); sp.append(lineKey(sr.name), document.createTextNode(sr.label));
                            $('c-legend').append(sp); });

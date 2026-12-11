@@ -183,13 +183,14 @@ def render_gridworld(args: argparse.Namespace) -> int:
     from scene_bench.models.oracles import reference_models
 
     spec = load_gridworld_spec(args.config)
+    movable = [o.id for o in spec.objects]  # The viewer scores these only; so does the joint NLL.
     results = {}
     for name in args.models:
-        result = evaluate(name, days, spec=spec)
+        result = evaluate(name, days, spec=spec, scored_objects=movable)
         results[name] = (result.visit_records, result.evaluation_rows)
     references = {}
     for name, model in reference_models(spec, days, args.hit_radius).items():
-        result = evaluate(model, days)
+        result = evaluate(model, days, scored_objects=movable)
         references[name] = (result.visit_records, result.evaluation_rows)
     out.write_text(render_gridworld_html(spec, days, results, references=references, hit_radius_m=args.hit_radius,
                                          move_threshold_m=args.move_threshold))
@@ -229,10 +230,64 @@ def experiment(args: argparse.Namespace) -> int:
     widths = [max(len(c), *(len(r[i]) for r in rows)) for i, c in enumerate(columns)]
     for row in (columns, *rows):
         print("  ".join(cell.ljust(w) if i < 2 else cell.rjust(w) for i, (cell, w) in enumerate(zip(row, widths))))
+    def loss(t) -> str:  # LossTotals as saved: the mean, or why there is none.
+        if t["status"] == "ok":
+            return f"{t['mean']:.2f}"
+        return {"infinite": "inf", "unsupported": "n/a", "no_targets": "-", "invalid": "invalid"}[t["status"]]
+
+    def gain(g) -> str:  # GainTotals: finite-pair mean; '*' when some pairs were left out.
+        if not g["pairs"] or g["unavailable"] == g["pairs"]:
+            return "-" if not g["pairs"] else "n/a"
+        if g["finite_mean"] is None:
+            return "undef"
+        return f"{g['finite_mean']:+.2f}" + ("*" if g["finite_pairs"] < g["pairs"] else "")
+
+    print()
+    print("probability metrics, nats per object (n/a: the model does not score probabilities; "
+          "* = finite pairs only, see report.json)")
+    columns = ("MODEL", "PHASE", "HIT@5", "MEAN ERR", "NLL", "ZERO-P", "JOINT NLL", "JOINT (2+)",
+               "PRODUCT", "JOINT GAIN", "HIDDEN")
+    rows = []
+    for model, phases in [*report["models"].items(), *((f"[{n}]", v) for n, v in report["references"].items())]:
+        for phase in ("prior", "posterior"):
+            m = phases[phase]
+            j, j2 = m["joint"], m["joint_multi"]
+            rows.append((model, phase, num(m["hit5"]), num(m["error_mean"], pct=False), loss(m["nll"]),
+                         str(m["nll"]["infinite"]), loss(j["joint"]), loss(j2["joint"]), loss(j["factorized"]),
+                         gain(j["gain"]), f"{j['joint']['objects']} in {j['joint']['examples']}"))
+    widths = [max(len(c), *(len(r[i]) for r in rows)) for i, c in enumerate(columns)]
+    for row in (columns, *rows):
+        print("  ".join(cell.ljust(w) if i < 2 else cell.rjust(w) for i, (cell, w) in enumerate(zip(row, widths))))
+
+    print()
+    print("observation-update gain: after minus before on the same hidden objects "
+          "(negative search and cross-object evidence together)")
+    columns = ("MODEL", "HIT@1", "HIT@3", "HIT@5", "NLL DROP", "JOINT NLL DROP", "PAIRED")
+    rows = []
+    for model, phases in [*report["models"].items(), *((f"[{n}]", v) for n, v in report["references"].items())]:
+        u = phases["update"]
+        signed = lambda v: "-" if v is None else f"{v * 100:+.0f} pts"
+        rows.append((model, signed(u["hit1_delta"]), signed(u["hit3_delta"]), signed(u["hit5_delta"]),
+                     gain(u["marginal_nll_reduction"]) if "marginal_nll_reduction" in u else "-",
+                     gain(u["joint_nll_reduction"]) if "joint_nll_reduction" in u else "-",
+                     f"{u['paired']} in {u['visits']} visits"))
+    widths = [max(len(c), *(len(r[i]) for r in rows)) for i, c in enumerate(columns)]
+    for row in (columns, *rows):
+        print("  ".join(cell.ljust(w) if i < 1 else cell.rjust(w) for i, (cell, w) in enumerate(zip(row, widths))))
     e = report["expected"]
     print(f"[knows-mood] is the oracle (told the true mood); its expected Hit@1 over all objects is "
           f"{e['knows-mood']['hit1']:.0%}, Hit@3 {e['knows-mood']['hit3']:.0%}")
     print(f"wrote {out}/ (report.json, dataset.json, viewer.html, one folder per model)")
+    return 0
+
+
+def render_run(args: argparse.Namespace) -> int:
+    """Re-render a saved experiment's viewer, e.g. an older run without the probability metrics."""
+    from scene_bench.experiment import render_saved_run
+
+    out = Path(args.out or f"outputs/{Path(args.run_dir).name}.html")
+    render_saved_run(args.run_dir, out)
+    print(f"wrote {out}")
     return 0
 
 
@@ -309,6 +364,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="displacement in meters that counts as a move (default: 0.1)")
     p.add_argument("--out", help="output directory (default: runs/<config>-w<world seed>-s<seed>)")
     p.set_defaults(func=experiment)
+
+    p = commands.add_parser("render-run", help="re-render a saved experiment directory's viewer")
+    p.add_argument("run_dir", help="an experiment output directory, e.g. runs/one_mood-w0-s0")
+    p.add_argument("--out", help="HTML file to write (default: outputs/<run dir name>.html)")
+    p.set_defaults(func=render_run)
     return parser
 
 

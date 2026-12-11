@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, fields, is_dataclass
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from random import Random
 
@@ -12,10 +12,10 @@ from .datasets.gridworld import DEFAULT_CONFIG as DEFAULT_GRIDWORLD_CONFIG
 from .datasets.gridworld import GridworldSpec, generate_gridworld_day, load_gridworld_spec
 from .datasets.homer import homer_day_paths, homer_room_ids, load_homer_day
 from .evaluation.metrics import VisitSummary, summarize_visits
-from .evaluation.records import EvaluationRow, ReplayDay, VisitRecord
+from .evaluation.records import EvaluationRow, ReplayDay, VisitRecord, to_json
 from .evaluation.simulate import Simulation
 from .models.base import ScenePredictionModel
-from .models.histogram import HistogramModel
+from .models.histogram import BinnedHistogramModel, HistogramModel
 from .models.last_seen import LastSeenModel
 from .models.latent_map import GridworldAdapter, LatentMAPModel
 from .protocol.sampler import generate_sessions, generate_visit_plan
@@ -25,16 +25,26 @@ DATASETS = ("homer-plus", "gridworld")
 GRIDWORLD_DAYS = 7  # Days generated when max_days is not given.
 
 
+def _gridworld_adapter(spec: GridworldSpec) -> GridworldAdapter:
+    """One location per grid cell, for the spec's movable objects."""
+    return GridworldAdapter(grid=spec.grid, object_ids=[o.id for o in spec.objects])
+
+
 def _latent_map(spec: GridworldSpec | None) -> ScenePredictionModel:
     if spec is None:
         raise ValueError("Model 'latent-map' needs a gridworld spec; it does not support HOMER+ yet.")
-    return LatentMAPModel(scene=GridworldAdapter(grid=spec.grid, object_ids=[o.id for o in spec.objects]))
+    return LatentMAPModel(scene=_gridworld_adapter(spec))
+
+
+def _histogram(spec: GridworldSpec | None) -> ScenePredictionModel:
+    # Gridworld: counts over the same cells as latent-map, so their NLLs compare. HOMER+: spatial bins.
+    return BinnedHistogramModel() if spec is None else HistogramModel(scene=_gridworld_adapter(spec))
 
 
 # Each factory gets the gridworld spec, or None for datasets without one.
 MODELS: dict[str, Callable[[GridworldSpec | None], ScenePredictionModel]] = {
     "last-seen": lambda spec: LastSeenModel(),
-    "histogram": lambda spec: HistogramModel(),
+    "histogram": _histogram,
     "latent-map": _latent_map,
 }
 
@@ -151,12 +161,13 @@ def evaluate(
 
     Give a registered name for a fresh instance, or a model object (e.g. an
     oracle that needs the world spec). With ``scored_objects``, only those
-    objects' rows are kept and scored (e.g. a gridworld's movable objects).
+    objects' rows are kept and scored (e.g. a gridworld's movable objects), and
+    only they form each visit's jointly scored hidden subset.
     ``spec`` is passed to a named model's factory (needed by gridworld-only models).
     """
     if isinstance(model, str):
         model = make_model(model, spec)
-    visit_records, evaluation_rows = Simulation(model, days).run()
+    visit_records, evaluation_rows = Simulation(model, days, scored_objects=scored_objects).run()
     if scored_objects is not None:
         keep = set(scored_objects)
         evaluation_rows = [row for row in evaluation_rows if row.object_id in keep]
@@ -199,14 +210,7 @@ def save_result(result: BenchmarkResult, output_dir: str | Path) -> None:
         "summaries.json": result.summaries,
     }
     for name, value in outputs.items():
-        (output_dir / name).write_text(json.dumps(_to_json(value)) + "\n")
+        (output_dir / name).write_text(json.dumps(_to_json(value), allow_nan=False) + "\n")
 
 
-def _to_json(value):
-    if is_dataclass(value):
-        return {f.name: _to_json(getattr(value, f.name)) for f in fields(value) if not f.name.startswith("_")}
-    if isinstance(value, Mapping):
-        return {str(k): _to_json(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_to_json(v) for v in value]
-    return value
+_to_json = to_json  # Infinite losses are saved as the string "inf", keeping the JSON valid.

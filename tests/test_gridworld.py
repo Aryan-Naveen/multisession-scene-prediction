@@ -77,7 +77,7 @@ def test_render_html(spec):
     days = load_replay_days(dataset="gridworld", max_days=2)
     results = {}
     for model in ("last-seen", "histogram"):
-        result = evaluate(model, days)
+        result = evaluate(model, days, spec=spec)
         results[model] = (result.visit_records, result.evaluation_rows)
     html = render_gridworld_html(spec, days, results)
     assert html.startswith("<!DOCTYPE html>") and "__" not in html.split("<script>")[0]
@@ -107,6 +107,6 @@ def test_experiment_writes_every_artifact(tmp_path):
     for model in report["models"]:
         assert (tmp_path / model / "summaries.json").is_file()
     assert report["dataset"]["name"] == "two-moods-simple"
-    assert set(report["models"]["histogram"]) == {"prior", "posterior"}
+    assert set(report["models"]["histogram"]) == {"prior", "posterior", "update"}
     assert set(report["references"]) == {"knows-mood"}
     assert (tmp_path / "knows-mood" / "summaries.json").is_file()

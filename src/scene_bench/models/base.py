@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 from typing import Protocol
 
-from ..evaluation.records import LocationCandidate, VisitContext
+from ..evaluation.records import XYZ, LocationCandidate, VisitContext
 from ..protocol.sessions import Session
 
 
@@ -22,4 +22,23 @@ class ScenePredictionModel(Protocol):
         self, context: VisitContext
     ) -> Mapping[str, tuple[LocationCandidate, ...]]:
         """Return each object's candidates in descending confidence order."""
+        ...
+
+
+class ProbabilisticSceneModel(ScenePredictionModel, Protocol):
+    """Optional capability: score arrangements with discrete location probabilities.
+
+    The simulation reads it only through ``joint_log_prob``; a model without
+    the method has its NLL metrics reported as unsupported. Scoring must not
+    change the model's state.
+    """
+
+    def joint_log_prob(self, context: VisitContext, locations: Mapping[str, XYZ]) -> float:
+        """log P(each given object is in the location bin holding its XYZ), jointly.
+
+        The probability is of the model's own discrete locations (bins), not a
+        density over XYZ; unlisted objects are marginalized. Return -inf for a
+        location the model gives no mass and raise KeyError for an object it
+        does not model.
+        """
         ...

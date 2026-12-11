@@ -65,6 +65,9 @@ uv run scene-bench experiment --config configs/gridworld/two_moods_simple.json -
 # Or piecewise:
 uv run scene-bench benchmark --dataset gridworld --model histogram --max-days 7 --world-seed 0
 uv run scene-bench render-gridworld --days 3 --out outputs/gridworld.html
+
+# Re-render a saved run with the current viewer (older runs show the new metrics as unavailable):
+uv run scene-bench render-run runs/one_mood-w0-s0 --out outputs/one_mood.html
 ```
 
 Specs, simplest first, all in the same house: `one_mood.json` (no latent: one
@@ -81,7 +84,31 @@ cells under it, so no model can beat it on average. It appears in the table as
 the `[knows-mood]` rows, in `report.json` (with its closed-form `expected`
 Hit@K), and in the viewer as a dashed line and a grey column. The
 viewer's chart is cumulative by default (pooled up to each visit); switch the
-metric (Hit@1, Hit@3, movement F1) or to per-visit values above it.
+metric or to a trailing window (default 10 visits) or per-visit values above it.
+Every point pools the underlying hits, errors and losses, never per-visit rates.
+
+Probability metrics (`src/scene_bench/evaluation/metrics.py`) exist only for
+models with `joint_log_prob` (gridworld `latent-map` and `histogram`); others read
+`n/a`. On gridworld, `histogram` counts detections per cell with a Dirichlet
+pseudocount (`alpha`, default 0.1) and, after a visit, rules out the cells it
+searched; its objects are independent, so its joint gain is zero by design. All are
+NLLs in nats per object of the model's own discrete cells, so they compare only
+models with the same support:
+
+- **marginal NLL**: `-log P(true cell)` per scored object.
+- **joint NLL**: a visit's *hidden* objects (scored, not observed on it) scored
+  together, once per visit and phase, divided by the hidden count; also over
+  visits with at least two hidden objects. Visits with nothing hidden are skipped.
+- **joint gain**: the sum of the same model's marginal NLLs on that subset minus
+  its joint NLL. Positive means modelling the arrangement helped; read it with
+  the joint NLL itself.
+- **observation-update gain**: posterior minus prior on exactly the same hidden
+  objects (Hit@1/3/5 change, marginal and joint NLL reduction). It combines
+  negative search evidence and cross-object inference.
+
+A zero probability is an infinite NLL: it is counted and makes a pooled mean
+`inf` (saved as the string `"inf"`), never dropped. Gains average finite pairs
+only and count the rest (+∞, −∞, undefined ∞ − ∞, unavailable).
 
 The rendered page is a player: drag the slider, click a tick, or use ←/→ and
 space to step or play through the visits. The **Predictions** tab overlays each
