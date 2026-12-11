@@ -283,7 +283,16 @@ class LatentMAPModel:
         if theta is None:
             theta = self._theta
         scores = (self._H @ theta).reshape((self._n_latent_samples, self._n_objects, self._n_locations)) # J, N, K
-        return np.log(scores)
+        max_scores = np.max(scores, axis=-1, keepdims=True)  # [J, N, 1]
+        shifted_scores = scores - max_scores               # [J, N, K]
+
+        # Compute the log of the sum of exponentiated scores.
+        log_normalizer = np.log(
+            np.sum(np.exp(shifted_scores), axis=-1, keepdims=True)
+        )  # [J, N, 1]
+
+        # Normalize, keeping the result in log space.
+        return shifted_scores - log_normalizer  # [J, N, K]
 
 
     def _observation_likelihoods(self, session: Session) -> FloatArray:
