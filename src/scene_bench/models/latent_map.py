@@ -340,7 +340,7 @@ class LatentMAPModel:
             m,
             out=log_m,
             where=m > 0,
-        )  # [N, K, 1]
+        )  # [J, N, 1]
 
 
         log_weighted = log_probs + log_likelihoods[None, :, :] - log_m  # [J, N, K]
