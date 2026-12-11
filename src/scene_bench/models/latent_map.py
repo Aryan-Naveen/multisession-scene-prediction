@@ -302,7 +302,7 @@ class LatentMAPModel:
         entry per object. Return a float64 copy. Do not interpret room
         IDs or visible cells here; the adapter handles their meaning.
         """
-        raise NotImplementedError
+        return self._scene.observation_likelihoods(session)
 
     def _condition(self, likelihoods: FloatArray) -> _SceneDistribution:
         """Compute the E-step distribution under the current theta.
