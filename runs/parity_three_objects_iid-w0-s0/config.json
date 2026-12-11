@@ -1,0 +1,533 @@
+{
+  "name": "parity-three-objects-iid",
+  "grid": {
+    "width": 16,
+    "height": 16,
+    "cell_m": 0.5
+  },
+  "rooms": [
+    {
+      "id": "bedroom",
+      "rect": [
+        0,
+        0,
+        8,
+        8
+      ]
+    },
+    {
+      "id": "living_room",
+      "rect": [
+        8,
+        0,
+        8,
+        8
+      ]
+    },
+    {
+      "id": "kitchen",
+      "rect": [
+        0,
+        8,
+        8,
+        8
+      ]
+    },
+    {
+      "id": "entryway",
+      "rect": [
+        8,
+        8,
+        8,
+        8
+      ]
+    }
+  ],
+  "doors": [
+    [
+      [
+        7,
+        2
+      ],
+      [
+        8,
+        2
+      ]
+    ],
+    [
+      [
+        7,
+        3
+      ],
+      [
+        8,
+        3
+      ]
+    ],
+    [
+      [
+        5,
+        7
+      ],
+      [
+        5,
+        8
+      ]
+    ],
+    [
+      [
+        6,
+        7
+      ],
+      [
+        6,
+        8
+      ]
+    ],
+    [
+      [
+        12,
+        7
+      ],
+      [
+        12,
+        8
+      ]
+    ],
+    [
+      [
+        13,
+        7
+      ],
+      [
+        13,
+        8
+      ]
+    ],
+    [
+      [
+        7,
+        12
+      ],
+      [
+        8,
+        12
+      ]
+    ],
+    [
+      [
+        7,
+        13
+      ],
+      [
+        8,
+        13
+      ]
+    ]
+  ],
+  "fixed_objects": [
+    {
+      "id": "bed",
+      "label": "bed",
+      "rect": [
+        1,
+        4,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "couch",
+      "label": "couch",
+      "rect": [
+        10,
+        5,
+        4,
+        2
+      ]
+    },
+    {
+      "id": "dinner_table",
+      "label": "dinner table",
+      "rect": [
+        2,
+        10,
+        3,
+        2
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "id": "keys",
+      "label": "keys"
+    },
+    {
+      "id": "bowl",
+      "label": "bowl"
+    },
+    {
+      "id": "mug",
+      "label": "mug"
+    },
+    {
+      "id": "book",
+      "label": "book"
+    },
+    {
+      "id": "backpack",
+      "label": "backpack"
+    }
+  ],
+  "mood_persistence": 0.0,
+  "moods": [
+    {
+      "id": "keys_0_mug_0_book_0",
+      "weight": 1.0,
+      "placements": {
+        "keys": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                3.5,
+                2.5
+              ],
+              "sigma": 0.6,
+              "weight": 1.0
+            }
+          ]
+        },
+        "bowl": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                11.5,
+                9.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            },
+            {
+              "mean": [
+                4.5,
+                9.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            }
+          ]
+        },
+        "mug": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                10.5,
+                4.5
+              ],
+              "sigma": 0.6,
+              "weight": 1.0
+            }
+          ]
+        },
+        "book": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                3.5,
+                12.5
+              ],
+              "sigma": 0.6,
+              "weight": 1.0
+            }
+          ]
+        },
+        "backpack": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                5.5,
+                13.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            },
+            {
+              "mean": [
+                10.5,
+                13.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "keys_0_mug_1_book_1",
+      "weight": 1.0,
+      "placements": {
+        "keys": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                3.5,
+                2.5
+              ],
+              "sigma": 0.6,
+              "weight": 1.0
+            }
+          ]
+        },
+        "bowl": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                11.5,
+                9.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            },
+            {
+              "mean": [
+                4.5,
+                9.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            }
+          ]
+        },
+        "mug": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                5.5,
+                4.5
+              ],
+              "sigma": 0.6,
+              "weight": 1.0
+            }
+          ]
+        },
+        "book": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                12.5,
+                12.5
+              ],
+              "sigma": 0.6,
+              "weight": 1.0
+            }
+          ]
+        },
+        "backpack": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                5.5,
+                13.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            },
+            {
+              "mean": [
+                10.5,
+                13.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "keys_1_mug_0_book_1",
+      "weight": 1.0,
+      "placements": {
+        "keys": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                12.5,
+                2.5
+              ],
+              "sigma": 0.6,
+              "weight": 1.0
+            }
+          ]
+        },
+        "bowl": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                11.5,
+                9.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            },
+            {
+              "mean": [
+                4.5,
+                9.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            }
+          ]
+        },
+        "mug": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                10.5,
+                4.5
+              ],
+              "sigma": 0.6,
+              "weight": 1.0
+            }
+          ]
+        },
+        "book": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                12.5,
+                12.5
+              ],
+              "sigma": 0.6,
+              "weight": 1.0
+            }
+          ]
+        },
+        "backpack": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                5.5,
+                13.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            },
+            {
+              "mean": [
+                10.5,
+                13.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "keys_1_mug_1_book_0",
+      "weight": 1.0,
+      "placements": {
+        "keys": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                12.5,
+                2.5
+              ],
+              "sigma": 0.6,
+              "weight": 1.0
+            }
+          ]
+        },
+        "bowl": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                11.5,
+                9.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            },
+            {
+              "mean": [
+                4.5,
+                9.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            }
+          ]
+        },
+        "mug": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                5.5,
+                4.5
+              ],
+              "sigma": 0.6,
+              "weight": 1.0
+            }
+          ]
+        },
+        "book": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                3.5,
+                12.5
+              ],
+              "sigma": 0.6,
+              "weight": 1.0
+            }
+          ]
+        },
+        "backpack": {
+          "type": "gaussian_mixture",
+          "components": [
+            {
+              "mean": [
+                5.5,
+                13.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            },
+            {
+              "mean": [
+                10.5,
+                13.5
+              ],
+              "sigma": 0.6,
+              "weight": 0.5
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "config": "configs/gridworld/latent_scenarios/partial_coupling_iid.json",
+  "world_seed": 0,
+  "seed": 0,
+  "days": 7,
+  "full_visit_probability": 0.2,
+  "min_coverage": 0.125,
+  "sensor_radius": 1,
+  "models": [
+    "last-seen",
+    "histogram",
+    "latent-map"
+  ],
+  "hit_radius_m": 1.0,
+  "move_threshold_m": 0.1
+}
