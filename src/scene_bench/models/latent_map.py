@@ -27,47 +27,125 @@ from numpy.typing import NDArray
 from ..evaluation.records import XYZ, LocationCandidate, VisitContext
 from ..protocol.sessions import Session
 
+from collections.abc import Sequence
+
+from ..datasets.gridworld import Grid
+
 
 FloatArray = NDArray[np.float64]
 
 
 class SceneAdapter(Protocol):
-    """The interface supplied by each dataset/observation adapter.
+    """The dataset-independent interface expected by LatentMAPModel."""
 
-    Implementations can live in this same file. They define the location
-    vocabulary and interpret observations and search coverage. Use known
-    geometry/configuration and observed evidence, not future ground truth.
-    """
-
-    object_ids: tuple[str, ...]  # [N], stable object ordering.
-    location_xyz: FloatArray   # [K, 3], representative XYZs in meters.
+    object_ids: tuple[str, ...]  # [N], fixed object ordering.
+    location_xyz: FloatArray   # [K, 3], fixed candidate ordering.
 
     def location_index(self, xyz: XYZ) -> int | None:
-        """Map XYZ to a location index; return None outside the support.
-
-        Use the same coordinate frame and mapping for observations,
-        predictions, and joint scoring.
-        """
-        distances = np.linalg.norm(self.location_xyz - xyz, axis=1)
-        min_idx = np.argmin(distances)
-        return min_idx
-
+        """Map XYZ to a candidate index, or None outside the support."""
+        ...
 
     def observation_likelihoods(self, session: Session) -> FloatArray:
-        """Return L[i, c], shape [N, K], in the ordering above.
+        """Return nonnegative likelihoods [N, K]; rows need not sum to one."""
+        ...
 
-        Values must be finite and nonnegative. Rows need not sum to one.
-        No evidence: all ones. Exact location: one-hot. Reliable negative
-        search: zero at excluded locations and one at the others.
-        Each row must retain at least one positive value.
-        """
+
+class GridworldAdapter(SceneAdapter):
+    """Gridworld implementation using exact detections in visible cells.
+
+    One candidate is one grid cell, represented by its center in XYZ.
+    Only grid geometry and the chosen object IDs are needed.
+    """
+
+    def __init__(self, *, grid: Grid, object_ids: Sequence[str]) -> None:
+        if grid.width <= 0 or grid.height <= 0:
+            raise ValueError("Grid dimensions must be positive.")
+        if not np.isfinite(grid.cell_m) or grid.cell_m <= 0:
+            raise ValueError("Grid cell size must be finite and positive.")
+
+        self.object_ids = tuple(object_ids)
+        if not self.object_ids or len(set(self.object_ids)) != len(self.object_ids):
+            raise ValueError("Provide a nonempty sequence of unique object IDs.")
+
+        self._grid = grid
+        self._object_index = {
+            object_id: i for i, object_id in enumerate(self.object_ids)
+        }
+
+        # Include every cell: objects can sit on furniture cells too.
+        self._cells = grid.cells()
+        self._cell_index = {
+            cell: c for c, cell in enumerate(self._cells)
+        }
+        self.location_xyz = np.array(
+            [grid.xyz((col + 0.5, row + 0.5)) for col, row in self._cells],
+            dtype=np.float64,
+        )
+
+    def location_index(self, xyz: XYZ) -> int | None:
+        """Return the index of the containing cell in grid.cells() order."""
+        x, y, z = xyz
+
+        if not np.isfinite((x, y, z)).all():
+            return None
+
+        # This dataset uses the x/z plane at y=0, in meters.
+        if abs(y) > 1e-8:
+            return None
+
+        cell_m = self._grid.cell_m
+        if not (
+            0.0 <= x < self._grid.width * cell_m
+            and 0.0 <= z < self._grid.height * cell_m
+        ):
+            return None
+
+        col = int(np.floor(x / cell_m))
+        row = int(np.floor(z / cell_m))
+        return self._cell_index.get((col, row))
+
+    def observation_likelihoods(self, session: Session) -> FloatArray:
+        """Encode positive detections and visible-cell negative evidence."""
         N = len(self.object_ids)
-        K = len(self.location_xyz)
-        observation_likelihoods = np.zeros((N, K))
-        observed_obj_ids = [obj.id for obj in session.observed_objects]
-        for obj_id in self.object_ids:
-            if obj_id in observed_obj_ids:
-                
+        K = len(self._cells)
+
+        # Initially, the evidence rules out no object-location pair.
+        likelihoods = np.ones((N, K), dtype=np.float64)
+
+        # Exclude searched cells; observed objects get their own rows below.
+        try:
+            visible_indices = [
+                self._cell_index[cell] for cell in session.visible_cells
+            ]
+        except KeyError as exc:
+            raise ValueError(
+                f"Visible cell is outside this grid: {exc.args[0]}"
+            ) from exc
+
+        likelihoods[:, visible_indices] = 0.0
+
+        for obj in session.observed_objects:
+            i = self._object_index.get(obj.id)
+            if i is None:
+                continue  # The session may include objects we are not modeling.
+
+            c = self.location_index(obj.position_xyz)
+            if c is None:
+                raise ValueError(
+                    f"Observed object {obj.id!r} is outside the grid support: "
+                    f"{obj.position_xyz}"
+                )
+
+            # A positive detection fixes this object's location.
+            likelihoods[i, :] = 0.0
+            likelihoods[i, c] = 1.0
+
+        impossible = np.flatnonzero(~likelihoods.any(axis=1))
+        if impossible.size:
+            ids = [self.object_ids[i] for i in impossible]
+            raise ValueError(f"No possible location remains for objects: {ids}")
+
+        return likelihoods
 
 
 @dataclass(frozen=True)
@@ -150,8 +228,12 @@ class LatentMAPModel:
         """
         self._scene = scene
         self._object_ids = scene.object_ids
-        self._object_index = {i: id_str for i, id_str in enumerate(self._object_ids)}
-        self._location_xyz = scene.location_xyz
+        self._object_index = {id_str: i for i, id_str in enumerate(self._object_ids)}
+        self._location_xyz = np.array(
+            scene.location_xyz,
+            dtype=np.float64,
+            copy=True,
+        )
 
         self._n_objects = len(self._object_ids) # N objects in the scene
         self._n_locations = len(self._location_xyz) # K locations in the scene
@@ -163,7 +245,7 @@ class LatentMAPModel:
         self._em_steps = em_steps
 
         rng = np.random.default_rng(seed=seed)  # Omit seed for non-reproducible results
-        self._Z = rng.standard_normal((self._n_latent_samples, self.latent_dim)) # [J, D]
+        self._Z = rng.standard_normal((self._n_latent_samples, self._latent_dim)) # [J, D]
         self._H = np.column_stack((np.ones(self._n_latent_samples), self._Z))  # [J, D + 1]
         self._prior_weights = np.full(self._n_latent_samples, 1 / self._n_latent_samples)
 
@@ -184,7 +266,7 @@ class LatentMAPModel:
         )
 
         self._likelihood_history = []
-        self._current_visit_index = 0
+        self._current_visit_index = None
         self._current_distribution = None
 
 
@@ -198,7 +280,11 @@ class LatentMAPModel:
         Form H @ theta, reshape, and apply stable log-softmax over K.
         Supplying candidate theta must not change self._theta.
         """
-        raise NotImplementedError
+        if theta is None:
+            theta = self._theta
+        scores = (self._H @ theta).reshape((self._n_latent_samples, self._n_objects, self._n_locations)) # J, N, K
+        return np.log(scores)
+
 
     def _observation_likelihoods(self, session: Session) -> FloatArray:
         """Call the adapter and validate its [N, K] likelihood matrix.
