@@ -9,7 +9,7 @@ from pathlib import Path
 from random import Random
 
 from .datasets.gridworld import DEFAULT_CONFIG as DEFAULT_GRIDWORLD_CONFIG
-from .datasets.gridworld import generate_gridworld_day, load_gridworld_spec
+from .datasets.gridworld import GridworldSpec, generate_gridworld_day, load_gridworld_spec
 from .datasets.homer import homer_day_paths, homer_room_ids, load_homer_day
 from .evaluation.metrics import VisitSummary, summarize_visits
 from .evaluation.records import EvaluationRow, ReplayDay, VisitRecord
@@ -17,15 +17,33 @@ from .evaluation.simulate import Simulation
 from .models.base import ScenePredictionModel
 from .models.histogram import HistogramModel
 from .models.last_seen import LastSeenModel
+from .models.latent_map import GridworldAdapter, LatentMAPModel
 from .protocol.sampler import generate_sessions, generate_visit_plan
 from .protocol.trajectory import generate_trajectory_plan, generate_trajectory_sessions
 
 DATASETS = ("homer-plus", "gridworld")
 GRIDWORLD_DAYS = 7  # Days generated when max_days is not given.
-MODELS: dict[str, Callable[[], ScenePredictionModel]] = {
-    "last-seen": LastSeenModel,
-    "histogram": HistogramModel,
+
+
+def _latent_map(spec: GridworldSpec | None) -> ScenePredictionModel:
+    if spec is None:
+        raise ValueError("Model 'latent-map' needs a gridworld spec; it does not support HOMER+ yet.")
+    return LatentMAPModel(scene=GridworldAdapter(grid=spec.grid, object_ids=[o.id for o in spec.objects]))
+
+
+# Each factory gets the gridworld spec, or None for datasets without one.
+MODELS: dict[str, Callable[[GridworldSpec | None], ScenePredictionModel]] = {
+    "last-seen": lambda spec: LastSeenModel(),
+    "histogram": lambda spec: HistogramModel(),
+    "latent-map": _latent_map,
 }
+
+
+def make_model(name: str, spec: GridworldSpec | None = None) -> ScenePredictionModel:
+    """A fresh instance of a registered model; gridworld-only models need ``spec``."""
+    if name not in MODELS:
+        raise ValueError(f"Unknown model {name!r}. Choose from {', '.join(MODELS)}.")
+    return MODELS[name](spec)
 
 
 @dataclass(frozen=True)
@@ -127,17 +145,17 @@ def evaluate(
     move_threshold_m: float = 0.1,
     hit_radius_m: float = 1.0,
     scored_objects: Collection[str] | None = None,
+    spec: GridworldSpec | None = None,
 ) -> BenchmarkResult:
     """Replay already-loaded days through a model and summarize.
 
     Give a registered name for a fresh instance, or a model object (e.g. an
     oracle that needs the world spec). With ``scored_objects``, only those
     objects' rows are kept and scored (e.g. a gridworld's movable objects).
+    ``spec`` is passed to a named model's factory (needed by gridworld-only models).
     """
     if isinstance(model, str):
-        if model not in MODELS:
-            raise ValueError(f"Unknown model {model!r}. Choose from {', '.join(MODELS)}.")
-        model = MODELS[model]()
+        model = make_model(model, spec)
     visit_records, evaluation_rows = Simulation(model, days).run()
     if scored_objects is not None:
         keep = set(scored_objects)
@@ -159,8 +177,12 @@ def run_benchmark(
     """Replay the days through a fresh model, summarize, and optionally save the raw output."""
     if model not in MODELS:
         raise ValueError(f"Unknown model {model!r}. Choose from {', '.join(MODELS)}.")
+    spec = None
+    if day_options.get("dataset") == "gridworld":
+        spec = load_gridworld_spec(day_options.get("gridworld_config", DEFAULT_GRIDWORLD_CONFIG))
     result = evaluate(
-        model, load_replay_days(**day_options), move_threshold_m=move_threshold_m, hit_radius_m=hit_radius_m
+        model, load_replay_days(**day_options), move_threshold_m=move_threshold_m, hit_radius_m=hit_radius_m,
+        spec=spec,
     )
     if output_dir is not None:
         save_result(result, output_dir)

@@ -185,7 +185,7 @@ def render_gridworld(args: argparse.Namespace) -> int:
     spec = load_gridworld_spec(args.config)
     results = {}
     for name in args.models:
-        result = evaluate(name, days)
+        result = evaluate(name, days, spec=spec)
         results[name] = (result.visit_records, result.evaluation_rows)
     references = {}
     for name, model in reference_models(spec, days, args.hit_radius).items():

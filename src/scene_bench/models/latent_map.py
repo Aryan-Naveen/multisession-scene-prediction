@@ -355,160 +355,267 @@ class LatentMAPModel:
             location_probs=location_probs,  # [J, N, K]
         )
 
-def _fit_map_em(self) -> None:
-    """Fit the decoder with batch MAP EM on the fixed latent samples.
+    def _fit_map_em(self) -> None:
+        """Fit the decoder with batch MAP EM on the fixed latent samples.
 
-    Each iteration recomputes all historical posteriors, then improves the
-    M-step objective using their fixed expected counts. An improving partial
-    optimizer solve is accepted. Only self._theta is updated; the current
-    visit's cached pre-training posterior is preserved.
-    """
-    if not self._likelihood_history or self._em_steps == 0:
-        return
+        Each iteration recomputes all historical posteriors, then improves the
+        M-step objective using their fixed expected counts. An improving partial
+        optimizer solve is accepted. Only self._theta is updated; the current
+        visit's cached pre-training posterior is preserved.
+        """
+        if not self._likelihood_history or self._em_steps == 0:
+            return
 
-    theta_shape = self._theta.shape
+        theta_shape = self._theta.shape
 
-    for _ in range(self._em_steps):
-        # E-step: use the same current theta for every recorded visit.
-        expected_counts = np.zeros(
-            (
-                self._n_latent_samples,
-                self._n_objects,
-                self._n_locations,
-            ),
-            dtype=np.float64,
-        )
-
-        for likelihoods in self._likelihood_history:
-            posterior = self._condition(likelihoods)
-            expected_counts += (
-                posterior.latent_weights[:, None, None]
-                * posterior.location_probs
+        for _ in range(self._em_steps):
+            # E-step: use the same current theta for every recorded visit.
+            expected_counts = np.zeros(
+                (
+                    self._n_latent_samples,
+                    self._n_objects,
+                    self._n_locations,
+                ),
+                dtype=np.float64,
             )
 
-        count_totals = expected_counts.sum(
-            axis=2, keepdims=True
-        )  # [J, N, 1]
+            for likelihoods in self._likelihood_history:
+                posterior = self._condition(likelihoods)
+                expected_counts += (
+                    posterior.latent_weights[:, None, None]
+                    * posterior.location_probs
+                )
 
-        # M-step: these counts stay fixed while candidate theta changes.
-        def objective_and_gradient(
-            flat_theta: FloatArray,
-        ) -> tuple[float, FloatArray]:
-            candidate_theta = flat_theta.reshape(theta_shape)
+            count_totals = expected_counts.sum(
+                axis=2, keepdims=True
+            )  # [J, N, 1]
 
-            log_probs = self._decoder_log_probs(candidate_theta)  # [J, N, K]
-            probs = np.exp(log_probs)
+            # M-step: these counts stay fixed while candidate theta changes.
+            def objective_and_gradient(
+                flat_theta: FloatArray,
+            ) -> tuple[float, FloatArray]:
+                candidate_theta = flat_theta.reshape(theta_shape)
 
-            loss = (
-                -np.sum(expected_counts * log_probs)
-                + 0.5 * self._l2 * np.sum(candidate_theta**2)
+                log_probs = self._decoder_log_probs(candidate_theta)  # [J, N, K]
+                probs = np.exp(log_probs)
+
+                loss = (
+                    -np.sum(expected_counts * log_probs)
+                    + 0.5 * self._l2 * np.sum(candidate_theta**2)
+                )
+
+                score_gradient = count_totals * probs - expected_counts
+
+                gradient = (
+                    self._H.T
+                    @ score_gradient.reshape(self._n_latent_samples, -1)
+                )
+                gradient += self._l2 * candidate_theta
+
+                # SciPy expects a scalar loss and a one-dimensional gradient.
+                return float(loss), gradient.ravel()
+
+            initial_theta = self._theta.ravel().copy()
+            initial_loss, _ = objective_and_gradient(initial_theta)
+
+            if not np.isfinite(initial_loss):
+                raise RuntimeError("The initial M-step loss is not finite.")
+
+            result = minimize(
+                objective_and_gradient,
+                initial_theta,
+                method="L-BFGS-B",
+                jac=True,
+                options={
+                    "maxiter": 200,
+                    "ftol": 1e-10,
+                    "gtol": 1e-6,
+                },
             )
 
-            score_gradient = count_totals * probs - expected_counts
+            if not np.isfinite(result.x).all():
+                raise RuntimeError(
+                    f"M-step produced invalid parameters: {result.message}"
+                )
 
-            gradient = (
-                self._H.T
-                @ score_gradient.reshape(self._n_latent_samples, -1)
-            )
-            gradient += self._l2 * candidate_theta
+            # Re-evaluate the returned point before accepting it.
+            final_loss, final_gradient = objective_and_gradient(result.x)
 
-            # SciPy expects a scalar loss and a one-dimensional gradient.
-            return float(loss), gradient.ravel()
+            if (
+                not np.isfinite(final_loss)
+                or not np.isfinite(final_gradient).all()
+            ):
+                raise RuntimeError(
+                    f"M-step produced an invalid objective: {result.message}"
+                )
 
-        initial_theta = self._theta.ravel().copy()
-        initial_loss, _ = objective_and_gradient(initial_theta)
+            if final_loss > initial_loss:
+                # Keep the current parameters if the candidate makes loss worse.
+                break
 
-        if not np.isfinite(initial_loss):
-            raise RuntimeError("The initial M-step loss is not finite.")
-
-        result = minimize(
-            objective_and_gradient,
-            initial_theta,
-            method="L-BFGS-B",
-            jac=True,
-            options={
-                "maxiter": 200,
-                "ftol": 1e-10,
-                "gtol": 1e-6,
-            },
-        )
-
-        if not np.isfinite(result.x).all():
-            raise RuntimeError(
-                f"M-step produced invalid parameters: {result.message}"
-            )
-
-        # Re-evaluate the returned point before accepting it.
-        final_loss, final_gradient = objective_and_gradient(result.x)
-
-        if (
-            not np.isfinite(final_loss)
-            or not np.isfinite(final_gradient).all()
-        ):
-            raise RuntimeError(
-                f"M-step produced an invalid objective: {result.message}"
-            )
-
-        if final_loss > initial_loss:
-            # Keep the current parameters if the candidate makes loss worse.
-            break
-
-        # A valid improving step is useful even if the iteration limit was hit.
-        self._theta = result.x.reshape(theta_shape).copy()
+            # A valid improving step is useful even if the iteration limit was hit.
+            self._theta = result.x.reshape(theta_shape).copy()
 
     def observe(self, session: Session) -> None:
-        """Condition on this visit, then train for subsequent visits.
+        """Cache this visit's posterior, then train for subsequent visits."""
+        likelihoods = self._observation_likelihoods(session)
+        posterior = self._condition(likelihoods)
 
-        Build likelihoods and compute the posterior before training.
-        Cache that distribution with visit_index=len(_likelihood_history),
-        append a copy of the likelihoods, and run _fit_map_em().
-        This assumes observe is called once per visit, starting at index 0.
-        """
-        raise NotImplementedError
+        # This posterior uses the parameters available before training on the visit.
+        self._current_visit_index = len(self._likelihood_history)
+        self._current_distribution = posterior
+        self._likelihood_history.append(likelihoods.copy())
+
+        self._fit_map_em()
+
 
     def predict(
         self, context: VisitContext
     ) -> Mapping[str, tuple[LocationCandidate, ...]]:
-        """Use _distribution_for, marginalize z, and rank locations.
+        """Marginalize the latent and rank locations by marginal probability."""
+        distribution = self._distribution_for(context)
 
-        Return each object's candidates in descending probability order,
-        using _location_xyz for coordinates and marginal probabilities
-        for confidences.
-        """
-        raise NotImplementedError
+        # [J] @ [J, N*K] -> [N*K] -> [N, K].
+        marginals = (
+            distribution.latent_weights
+            @ distribution.location_probs.reshape(self._n_latent_samples, -1)
+        ).reshape(self._n_objects, self._n_locations)
 
-    # Joint sampling and scoring.
+        predictions: dict[str, tuple[LocationCandidate, ...]] = {}
+
+        for i, object_id in enumerate(self._object_ids):
+            ranked = np.argsort(-marginals[i], kind="stable")
+            candidates = []
+
+            for c in ranked:
+                probability = float(marginals[i, c])
+                if probability <= 0.0:
+                    continue
+
+                x, y, z = self._location_xyz[c]
+                candidates.append(
+                    LocationCandidate(
+                        xyz=(float(x), float(y), float(z)),
+                        confidence=probability,
+                    )
+                )
+
+            predictions[object_id] = tuple(candidates)
+
+        return predictions
+
 
     def sample_scene(
         self, context: VisitContext, rng: np.random.Generator
     ) -> dict[str, XYZ]:
-        """Use _distribution_for and draw one shared latent index.
+        """Draw one shared latent sample, then a location for each object."""
+        distribution = self._distribution_for(context)
 
-        Then draw one location per object using that index's conditional
-        probabilities. Return the representative XYZ for each location.
-        """
-        raise NotImplementedError
+        # One latent index for the entire scene.
+        j = int(
+            rng.choice(
+                self._n_latent_samples,
+                p=distribution.latent_weights,
+            )
+        )
+
+        sampled: dict[str, XYZ] = {}
+
+        for i, object_id in enumerate(self._object_ids):
+            c = int(
+                rng.choice(
+                    self._n_locations,
+                    p=distribution.location_probs[j, i],
+                )
+            )
+
+            x, y, z = self._location_xyz[c]
+            sampled[object_id] = (float(x), float(y), float(z))
+
+        return sampled
+
 
     def joint_log_prob(
         self, context: VisitContext, locations: Mapping[str, XYZ]
     ) -> float:
-        """Score the supplied object subset using _distribution_for.
+        """Score a subset of objects under the shared-latent mixture.
 
-        Map XYZs through scene.location_index and integrate over one
-        shared latent index. Unspecified objects are marginalized out;
-        an empty subset has log probability 0. Reject unknown object IDs;
-        return -inf for a location outside the support. This scores
-        discrete location/bin probability mass, not continuous density.
+        Scores discrete location/bin mass. Unspecified objects are marginalized.
         """
-        raise NotImplementedError
+        distribution = self._distribution_for(context)
+
+        unknown_ids = set(locations).difference(self._object_index)
+        if unknown_ids:
+            raise KeyError(f"Unknown object IDs: {sorted(unknown_ids)}")
+
+        if not locations:
+            return 0.0
+
+        object_indices = []
+        location_indices = []
+
+        for object_id, xyz in locations.items():
+            c = self._scene.location_index(xyz)
+            if c is None:
+                return float("-inf")
+
+            object_indices.append(self._object_index[object_id])
+            location_indices.append(c)
+
+        # Paired indexing selects one location for each requested object.
+        selected_probs = distribution.location_probs[
+            :, object_indices, location_indices
+        ]  # [J, number of requested objects]
+
+        log_selected = np.full(
+            selected_probs.shape,
+            -np.inf,
+            dtype=np.float64,
+        )
+        np.log(
+            selected_probs,
+            out=log_selected,
+            where=selected_probs > 0,
+        )
+
+        weights = distribution.latent_weights
+        log_weights = np.full(weights.shape, -np.inf, dtype=np.float64)
+        np.log(weights, out=log_weights, where=weights > 0)
+
+        # Multiply object probabilities within each latent; then sum over latents.
+        log_terms = log_weights + np.sum(log_selected, axis=1)  # [J]
+
+        shift = float(np.max(log_terms))
+        if np.isneginf(shift):
+            return float("-inf")
+
+        return float(
+            shift + np.log(np.sum(np.exp(log_terms - shift)))
+        )
+
 
     def _distribution_for(self, context: VisitContext) -> _SceneDistribution:
-        """Select the cached current posterior or the next visit's prior.
+        """Return the cached current posterior or the next visit's prior."""
+        if (
+            self._current_visit_index is not None
+            and context.visit_index == self._current_visit_index
+        ):
+            if self._current_distribution is None:
+                raise RuntimeError("The current visit has no cached posterior.")
 
-        Match the posterior cache using context.visit_index. For the next
-        visit (index=len(_likelihood_history)), use uniform prior latent
-        weights and the current decoder's unconditioned probabilities.
-        Reject other visit indices. All prediction methods use this helper
-        so cached posterior weights are paired with cached probabilities.
-        """
-        raise NotImplementedError
+            return self._current_distribution
+
+        next_visit_index = len(self._likelihood_history)
+
+        if context.visit_index != next_visit_index:
+            raise ValueError(
+                f"Unsupported visit index {context.visit_index}; "
+                f"current cached visit is {self._current_visit_index}, "
+                f"and the next visit is {next_visit_index}."
+            )
+
+        # A fresh visit starts from the latent prior and the latest learned decoder.
+        return _SceneDistribution(
+            latent_weights=self._prior_weights.copy(),
+            location_probs=np.exp(self._decoder_log_probs()),
+        )

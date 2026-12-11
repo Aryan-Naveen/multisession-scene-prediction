@@ -64,7 +64,7 @@ def run_gridworld_experiment(settings: GridworldExperiment, output_dir: str | Pa
     movable = [o.id for o in spec.objects]
     results = {
         model: evaluate(model, days, move_threshold_m=settings.move_threshold_m,
-                        hit_radius_m=settings.hit_radius_m, scored_objects=movable)
+                        hit_radius_m=settings.hit_radius_m, scored_objects=movable, spec=spec)
         for model in settings.models
     }
     references = {
