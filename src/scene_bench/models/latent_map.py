@@ -345,7 +345,6 @@ class LatentMAPModel:
 
         log_weighted = log_probs + log_likelihoods[None, :, :] - log_m  # [J, N, K]
         return log_weighted
-        
 
     # Learning from all recorded visits.
 
