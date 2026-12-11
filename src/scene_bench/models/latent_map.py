@@ -312,7 +312,40 @@ class LatentMAPModel:
         likelihoods recover the prior. Use stable log-space calculations
         and fresh output arrays. Do not change theta, history, or caches.
         """
-        raise NotImplementedError
+        log_probs = self._decoder_log_probs()  # [J, N, K]
+
+        # Convert observation likelihoods to logs.
+        # Zero likelihood becomes -inf, representing an impossible location.
+        log_likelihoods = np.full(
+            likelihoods.shape,
+            -np.inf,
+            dtype=np.float64,
+        )        
+
+        np.log(
+            likelihoods,
+            out=log_likelihoods,
+            where=likelihoods > 0,
+        )  # [N, K]
+
+
+        m = np.sum(np.exp(log_probs) * likelihoods, axis=2, keepdims=True)
+        log_m = np.full(
+            m.shape,
+            -np.inf,
+            dtype=np.float64,
+        )      
+
+        np.log(
+            m,
+            out=log_m,
+            where=m > 0,
+        )  # [N, K, 1]
+
+
+        log_weighted = log_probs + log_likelihoods[None, :, :] - log_m  # [J, N, K]
+        return log_weighted
+        
 
     # Learning from all recorded visits.
 
