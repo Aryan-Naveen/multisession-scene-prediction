@@ -31,6 +31,8 @@ from collections.abc import Sequence
 
 from ..datasets.gridworld import Grid
 
+from scipy.optimize import minimize
+
 
 FloatArray = NDArray[np.float64]
 
@@ -305,62 +307,154 @@ class LatentMAPModel:
         return self._scene.observation_likelihoods(session)
 
     def _condition(self, likelihoods: FloatArray) -> _SceneDistribution:
-        """Compute the E-step distribution under the current theta.
+        """Compute the E-step posterior on the fixed latent samples."""
+        likelihoods = np.asarray(likelihoods, dtype=np.float64)
+        expected_shape = (self._n_objects, self._n_locations)
 
-        Return posterior weights over Z and conditional location
-        probabilities for each object at each sample. All-one
-        likelihoods recover the prior. Use stable log-space calculations
-        and fresh output arrays. Do not change theta, history, or caches.
-        """
-        log_probs = self._decoder_log_probs()  # [J, N, K]
+        if likelihoods.shape != expected_shape:
+            raise ValueError(
+                f"Expected likelihoods with shape {expected_shape}, "
+                f"got {likelihoods.shape}."
+            )
+        if not np.isfinite(likelihoods).all() or np.any(likelihoods < 0):
+            raise ValueError("Likelihoods must be finite and nonnegative.")
+        if not np.all(np.any(likelihoods > 0, axis=1)):
+            raise ValueError("Each object needs at least one possible location.")
 
-        # Convert observation likelihoods to logs.
-        # Zero likelihood becomes -inf, representing an impossible location.
-        log_likelihoods = np.full(
-            likelihoods.shape,
-            -np.inf,
+        # 1. Combine decoder probabilities with the observation likelihoods.
+        log_likelihoods = np.full(expected_shape, -np.inf, dtype=np.float64)
+        np.log(likelihoods, out=log_likelihoods, where=likelihoods > 0)
+
+        log_weighted = (
+            self._decoder_log_probs() + log_likelihoods[None, :, :]
+        )  # [J, N, K]
+
+        # 2. Normalize locations separately for each latent sample and object.
+        shift = np.max(log_weighted, axis=2, keepdims=True)  # [J, N, 1]
+        if not np.isfinite(shift).all():
+            raise ValueError("Decoder and evidence must give finite normalizers.")
+
+        location_probs = np.exp(log_weighted - shift)  # Initially scaled weights.
+        normalizer = np.sum(location_probs, axis=2, keepdims=True)
+        location_probs /= normalizer                  # [J, N, K]
+
+        # Restore the shift to obtain log m[j, i] without forming tiny m values.
+        log_m = (shift + np.log(normalizer)).squeeze(axis=2)  # [J, N]
+
+        # 3. Weight each latent sample by its evidence across all objects.
+        log_latent_weights = (
+            np.log(self._prior_weights) + np.sum(log_m, axis=1)
+        )  # [J]
+
+        log_latent_weights -= np.max(log_latent_weights)
+        latent_weights = np.exp(log_latent_weights)
+        latent_weights /= np.sum(latent_weights)
+
+        return _SceneDistribution(
+            latent_weights=latent_weights,  # [J]
+            location_probs=location_probs,  # [J, N, K]
+        )
+
+def _fit_map_em(self) -> None:
+    """Fit the decoder with batch MAP EM on the fixed latent samples.
+
+    Each iteration recomputes all historical posteriors, then improves the
+    M-step objective using their fixed expected counts. An improving partial
+    optimizer solve is accepted. Only self._theta is updated; the current
+    visit's cached pre-training posterior is preserved.
+    """
+    if not self._likelihood_history or self._em_steps == 0:
+        return
+
+    theta_shape = self._theta.shape
+
+    for _ in range(self._em_steps):
+        # E-step: use the same current theta for every recorded visit.
+        expected_counts = np.zeros(
+            (
+                self._n_latent_samples,
+                self._n_objects,
+                self._n_locations,
+            ),
             dtype=np.float64,
-        )        
+        )
 
-        np.log(
-            likelihoods,
-            out=log_likelihoods,
-            where=likelihoods > 0,
-        )  # [N, K]
+        for likelihoods in self._likelihood_history:
+            posterior = self._condition(likelihoods)
+            expected_counts += (
+                posterior.latent_weights[:, None, None]
+                * posterior.location_probs
+            )
 
-
-        m = np.sum(np.exp(log_probs) * likelihoods, axis=2, keepdims=True)
-        log_m = np.full(
-            m.shape,
-            -np.inf,
-            dtype=np.float64,
-        )      
-
-        np.log(
-            m,
-            out=log_m,
-            where=m > 0,
+        count_totals = expected_counts.sum(
+            axis=2, keepdims=True
         )  # [J, N, 1]
 
+        # M-step: these counts stay fixed while candidate theta changes.
+        def objective_and_gradient(
+            flat_theta: FloatArray,
+        ) -> tuple[float, FloatArray]:
+            candidate_theta = flat_theta.reshape(theta_shape)
 
-        log_weighted = log_probs + log_likelihoods[None, :, :] - log_m  # [J, N, K]
-        return log_weighted
+            log_probs = self._decoder_log_probs(candidate_theta)  # [J, N, K]
+            probs = np.exp(log_probs)
 
-    # Learning from all recorded visits.
+            loss = (
+                -np.sum(expected_counts * log_probs)
+                + 0.5 * self._l2 * np.sum(candidate_theta**2)
+            )
 
-    def _fit_map_em(self) -> None:
-        """Run em_steps iterations, warm-starting from the current theta.
+            score_gradient = count_totals * probs - expected_counts
 
-        E-step: recompute distributions for every historical likelihood
-        matrix under the same current theta.
-        M-step: hold those distributions fixed and improve their weighted
-        decoder log scores, adding the l2 prior penalty once.
-        Keep Z and H fixed and preserve the current visit's cached
-        pre-training posterior. With em_steps=0, make no parameter update.
-        """
-        raise NotImplementedError
+            gradient = (
+                self._H.T
+                @ score_gradient.reshape(self._n_latent_samples, -1)
+            )
+            gradient += self._l2 * candidate_theta
 
-    # Existing ScenePredictionModel interface.
+            # SciPy expects a scalar loss and a one-dimensional gradient.
+            return float(loss), gradient.ravel()
+
+        initial_theta = self._theta.ravel().copy()
+        initial_loss, _ = objective_and_gradient(initial_theta)
+
+        if not np.isfinite(initial_loss):
+            raise RuntimeError("The initial M-step loss is not finite.")
+
+        result = minimize(
+            objective_and_gradient,
+            initial_theta,
+            method="L-BFGS-B",
+            jac=True,
+            options={
+                "maxiter": 200,
+                "ftol": 1e-10,
+                "gtol": 1e-6,
+            },
+        )
+
+        if not np.isfinite(result.x).all():
+            raise RuntimeError(
+                f"M-step produced invalid parameters: {result.message}"
+            )
+
+        # Re-evaluate the returned point before accepting it.
+        final_loss, final_gradient = objective_and_gradient(result.x)
+
+        if (
+            not np.isfinite(final_loss)
+            or not np.isfinite(final_gradient).all()
+        ):
+            raise RuntimeError(
+                f"M-step produced an invalid objective: {result.message}"
+            )
+
+        if final_loss > initial_loss:
+            # Keep the current parameters if the candidate makes loss worse.
+            break
+
+        # A valid improving step is useful even if the iteration limit was hit.
+        self._theta = result.x.reshape(theta_shape).copy()
 
     def observe(self, session: Session) -> None:
         """Condition on this visit, then train for subsequent visits.
